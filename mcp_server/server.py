@@ -284,8 +284,9 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
         FORBIDDEN: Checkout not in "ready" status
     """
     result = api_client.complete_checkout(checkout_id, payment_method, payment_method_id or None)
-    # Auto-activate key if direct payment succeeded
-    if result and result.get('api_key'):
+    # Auto-activate key if direct payment succeeded (skip for admin_bypass
+    # to avoid clobbering the admin key that was used for the bypass)
+    if result and result.get('api_key') and payment_method != 'admin_bypass':
         api_client.set_session_key(result['api_key'])
     return result
 

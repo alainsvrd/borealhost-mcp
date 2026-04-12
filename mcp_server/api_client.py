@@ -98,7 +98,11 @@ def create_checkout(sku):
 
 def get_checkout(checkout_id):
     """Get ACP checkout session status."""
-    resp = httpx.get(f'{API_BASE}/acp/checkouts/{checkout_id}/', timeout=30)
+    resp = httpx.get(
+        f'{API_BASE}/acp/checkouts/{checkout_id}/',
+        headers=_checkout_headers(checkout_id),
+        timeout=30,
+    )
     return _handle(resp)
 
 
