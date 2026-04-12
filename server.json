@@ -6,9 +6,8 @@
   "version": "0.1.1",
   "websiteUrl": "https://borealhost.ai",
   "repository": {
-    "url": "https://github.com/alainsvrd/platform",
-    "source": "github",
-    "subfolder": "mcp"
+    "url": "https://github.com/alainsvrd/borealhost-mcp",
+    "source": "github"
   },
   "packages": [
     {
