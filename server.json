@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "ai.borealhost/mcp",
+  "title": "BorealHost",
+  "description": "Agent-native web hosting — deploy sites, manage DNS, register domains, scale infrastructure",
+  "version": "0.1.1",
+  "websiteUrl": "https://borealhost.ai",
+  "repository": {
+    "url": "https://github.com/alainsvrd/platform",
+    "source": "github",
+    "subfolder": "mcp"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "borealhost-mcp",
+      "version": "0.1.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "BOREALHOST_API_KEY",
+          "description": "BorealHost API key (format: bh_<48 hex chars>). Optional — you can also call register() or set_api_key() at runtime.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://borealhost.ai/mcp/"
+    }
+  ]
+}
