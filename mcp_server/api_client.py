@@ -305,6 +305,29 @@ def rotate_key(key_id):
     return _handle(resp)
 
 
+def create_api_key(name, scopes, site_slug=None, disabled_tools=None):
+    """Create a new API key."""
+    body = {'name': name, 'scopes': scopes}
+    if site_slug:
+        body['site_slug'] = site_slug
+    if disabled_tools:
+        body['disabled_tools'] = disabled_tools
+    resp = httpx.post(f'{API_BASE}/keys/create/', headers=_headers(), json=body, timeout=30)
+    return _handle(resp)
+
+
+def list_api_keys():
+    """List all API keys for the account."""
+    resp = httpx.get(f'{API_BASE}/keys/', headers=_headers(), timeout=30)
+    return _handle(resp)
+
+
+def revoke_api_key(key_id):
+    """Revoke (deactivate) an API key."""
+    resp = httpx.post(f'{API_BASE}/keys/{key_id}/revoke/', headers=_headers(), json={}, timeout=30)
+    return _handle(resp)
+
+
 # ── File Management (authenticated) ──
 
 def list_files(slug, path=''):
@@ -334,6 +357,15 @@ def upload_file(slug, path, content_b64):
     resp = httpx.post(
         f'{API_BASE}/sites/{slug}/files/upload/',
         headers=_headers(), json={'path': path, 'content_b64': content_b64}, timeout=30,
+    )
+    return _handle(resp)
+
+
+def mkdir(slug, path):
+    """Create a directory on a site."""
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/files/mkdir/',
+        headers=_headers(), json={'path': path}, timeout=30,
     )
     return _handle(resp)
 
@@ -439,6 +471,55 @@ def get_domain_detail(domain_name):
     return _handle(resp)
 
 
+def list_domain_dns(domain_name):
+    """List DNS records for a domain."""
+    resp = httpx.get(f'{API_BASE}/domains/{domain_name}/dns/', headers=_headers(), timeout=30)
+    return _handle(resp)
+
+
+def add_domain_dns(domain_name, record_type, value, subdomain='', ttl=3600, priority=None):
+    """Add a DNS record to a domain."""
+    body = {'type': record_type, 'value': value, 'subdomain': subdomain, 'ttl': ttl}
+    if priority is not None:
+        body['priority'] = priority
+    resp = httpx.post(f'{API_BASE}/domains/{domain_name}/dns/add/', headers=_headers(), json=body, timeout=30)
+    return _handle(resp)
+
+
+def delete_domain_dns(domain_name, record_id):
+    """Delete a DNS record from a domain."""
+    resp = httpx.post(
+        f'{API_BASE}/domains/{domain_name}/dns/delete/',
+        headers=_headers(), json={'record_id': record_id}, timeout=30,
+    )
+    return _handle(resp)
+
+
+def link_domain(domain_name, site_slug):
+    """Link a domain to a site."""
+    resp = httpx.post(
+        f'{API_BASE}/domains/{domain_name}/link/',
+        headers=_headers(), json={'site_slug': site_slug}, timeout=30,
+    )
+    return _handle(resp)
+
+
+def domain_settings(domain_name, auto_renew=None, whois_privacy=None, locked=None):
+    """Update domain settings."""
+    body = {}
+    if auto_renew is not None:
+        body['auto_renew'] = auto_renew
+    if whois_privacy is not None:
+        body['whois_privacy'] = whois_privacy
+    if locked is not None:
+        body['locked'] = locked
+    resp = httpx.post(
+        f'{API_BASE}/domains/{domain_name}/settings/',
+        headers=_headers(), json=body, timeout=30,
+    )
+    return _handle(resp)
+
+
 # ── SSH Access (authenticated) ──
 
 def get_ssh_info(slug):
@@ -453,6 +534,167 @@ def add_ssh_key(slug, public_key):
         f'{API_BASE}/sites/{slug}/ssh/keys/',
         headers=_headers(), json={'public_key': public_key}, timeout=30,
     )
+    return _handle(resp)
+
+
+# ── WordPress Management (authenticated) ──
+
+def list_plugins(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/wordpress/plugins/', headers=_headers(), timeout=30)
+    return _handle(resp)
+
+
+def list_themes(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/wordpress/themes/', headers=_headers(), timeout=30)
+    return _handle(resp)
+
+
+def manage_plugin(slug, action, plugin):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/wordpress/plugins/manage/',
+        headers=_headers(), json={'action': action, 'plugin': plugin}, timeout=60,
+    )
+    return _handle(resp)
+
+
+def manage_theme(slug, action, theme):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/wordpress/themes/manage/',
+        headers=_headers(), json={'action': action, 'theme': theme}, timeout=60,
+    )
+    return _handle(resp)
+
+
+def wp_check_updates(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/wordpress/updates/', headers=_headers(), timeout=30)
+    return _handle(resp)
+
+
+def wp_update_all(slug):
+    resp = httpx.post(f'{API_BASE}/sites/{slug}/wordpress/update-all/', headers=_headers(), json={}, timeout=120)
+    return _handle(resp)
+
+
+# ── Cron (authenticated) ──
+
+def list_cron(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/cron/', headers=_headers(), timeout=15)
+    return _handle(resp)
+
+
+def add_cron(slug, schedule, command):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/cron/add/',
+        headers=_headers(), json={'schedule': schedule, 'command': command}, timeout=15,
+    )
+    return _handle(resp)
+
+
+def delete_cron(slug, line_number):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/cron/delete/',
+        headers=_headers(), json={'line_number': line_number}, timeout=15,
+    )
+    return _handle(resp)
+
+
+# ── SSL (authenticated) ──
+
+def get_ssl_info(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/ssl/', headers=_headers(), timeout=30)
+    return _handle(resp)
+
+
+def renew_ssl(slug):
+    resp = httpx.post(f'{API_BASE}/sites/{slug}/ssl/renew/', headers=_headers(), json={}, timeout=120)
+    return _handle(resp)
+
+
+# ── PHP (authenticated) ──
+
+def list_php_versions(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/php/', headers=_headers(), timeout=15)
+    return _handle(resp)
+
+
+def switch_php(slug, version):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/php/switch/',
+        headers=_headers(), json={'version': version}, timeout=30,
+    )
+    return _handle(resp)
+
+
+# ── Cache (authenticated) ──
+
+def get_cache_status(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/cache/', headers=_headers(), timeout=15)
+    return _handle(resp)
+
+
+def flush_cache(slug):
+    resp = httpx.post(f'{API_BASE}/sites/{slug}/cache/flush/', headers=_headers(), json={}, timeout=30)
+    return _handle(resp)
+
+
+def toggle_cache(slug, enable):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/cache/toggle/',
+        headers=_headers(), json={'enable': enable}, timeout=30,
+    )
+    return _handle(resp)
+
+
+# ── Database (authenticated) ──
+
+def wpdb_info(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/database/info/', headers=_headers(), timeout=30)
+    return _handle(resp)
+
+
+def wpdb_optimize(slug):
+    resp = httpx.post(f'{API_BASE}/sites/{slug}/database/optimize/', headers=_headers(), json={}, timeout=60)
+    return _handle(resp)
+
+
+def wpdb_search_replace(slug, old, new, dry_run=True):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/database/search-replace/',
+        headers=_headers(), json={'old': old, 'new': new, 'dry_run': dry_run}, timeout=120,
+    )
+    return _handle(resp)
+
+
+def list_databases(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/database/databases/', headers=_headers(), timeout=15)
+    return _handle(resp)
+
+
+def list_tables(slug, database):
+    resp = httpx.get(
+        f'{API_BASE}/sites/{slug}/database/tables/',
+        headers=_headers(), params={'database': database}, timeout=15,
+    )
+    return _handle(resp)
+
+
+def execute_query(slug, database, query):
+    resp = httpx.post(
+        f'{API_BASE}/sites/{slug}/database/query/',
+        headers=_headers(), json={'database': database, 'query': query}, timeout=30,
+    )
+    return _handle(resp)
+
+
+# ── System (authenticated) ──
+
+def get_stack_info(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/system/stack/', headers=_headers(), timeout=15)
+    return _handle(resp)
+
+
+def get_resource_snapshot(slug):
+    resp = httpx.get(f'{API_BASE}/sites/{slug}/system/resources/', headers=_headers(), timeout=15)
     return _handle(resp)
 
 

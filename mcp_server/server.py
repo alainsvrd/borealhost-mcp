@@ -859,6 +859,71 @@ def rotate_key(key_id: str) -> dict:
     return api_client.rotate_key(key_id)
 
 
+@mcp.tool()
+def create_api_key(name: str, scopes: str = "read", site_slug: str = "") -> dict:
+    """Create a new API key with specified scopes.
+
+    Cannot create keys with higher scopes than the current key.
+    Site-scoped keys restrict access to a single site.
+
+    Requires: API key with write scope.
+
+    Args:
+        name: Human-readable name for the key (1-100 chars)
+        scopes: Comma-separated scopes. Options: "read", "read,write",
+                "read,write,admin". Default: "read"
+        site_slug: Optional — restrict the key to a single site.
+                   Omit for account-wide access.
+
+    Returns:
+        {"api_key": "bh_...", "key_id": "uuid", "prefix": "bh_...",
+         "name": "My Key", "scopes": ["read", "write"],
+         "message": "Store this API key securely — it will not be shown again."}
+
+    Errors:
+        VALIDATION_ERROR: Invalid name, scopes, or max 25 active keys
+        FORBIDDEN: Cannot create keys with higher scopes than current key
+    """
+    scope_list = [s.strip() for s in scopes.split(',') if s.strip()]
+    return api_client.create_api_key(name, scope_list, site_slug=site_slug or None)
+
+
+@mcp.tool()
+def list_api_keys() -> list:
+    """List all API keys for the account.
+
+    Shows key metadata (name, prefix, scopes, last used) but never the
+    full key value.
+
+    Requires: API key with read scope.
+
+    Returns:
+        [{"id": "uuid", "name": "My Key", "prefix": "bh_a2...",
+          "scopes": ["read", "write"], "is_active": true,
+          "created_at": "iso8601", "last_used_at": "iso8601"|null,
+          "site_slug": null|"my-site"}]
+    """
+    return api_client.list_api_keys()
+
+
+@mcp.tool()
+def revoke_api_key(key_id: str) -> dict:
+    """Revoke (deactivate) an API key. The key stops working immediately.
+
+    Requires: API key with write scope.
+
+    Args:
+        key_id: UUID of the key to revoke (from list_api_keys or whoami)
+
+    Returns:
+        {"success": true, "message": "API key revoked"}
+
+    Errors:
+        NOT_FOUND: Key not found or already revoked
+    """
+    return api_client.revoke_api_key(key_id)
+
+
 # ── SSH Access ──
 
 @mcp.tool()
@@ -1029,6 +1094,444 @@ def delete_file(slug: str, path: str) -> dict:
     return api_client.delete_file(slug, path)
 
 
+@mcp.tool()
+def create_directory(slug: str, path: str) -> dict:
+    """Create a directory in a site's container.
+
+    Creates parent directories if they don't exist.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        path: Relative path of the directory to create
+
+    Returns:
+        {"success": true, "path": "uploads/2024", "message": "Directory created"}
+
+    Errors:
+        NOT_FOUND: Unknown slug
+        FORBIDDEN: Protected system path
+    """
+    return api_client.mkdir(slug, path)
+
+
+# ── WordPress Management ──
+
+@mcp.tool()
+def list_plugins(slug: str) -> dict:
+    """List installed WordPress plugins with status.
+
+    Requires: API key with read scope. WordPress sites only.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"plugins": [{"name": "akismet", "status": "active", "version": "5.3",
+         "update_available": false}, ...]}
+    """
+    return api_client.list_plugins(slug)
+
+
+@mcp.tool()
+def list_themes(slug: str) -> dict:
+    """List installed WordPress themes with status.
+
+    Requires: API key with read scope. WordPress sites only.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"themes": [{"name": "twentytwentyfour", "status": "active",
+         "version": "1.0", "update_available": false}, ...]}
+    """
+    return api_client.list_themes(slug)
+
+
+@mcp.tool()
+def manage_plugin(slug: str, action: str, plugin: str) -> dict:
+    """Install, activate, deactivate, or delete a WordPress plugin.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        action: "install", "activate", "deactivate", or "delete"
+        plugin: Plugin slug (e.g. "akismet", "jetpack", "woocommerce")
+
+    Returns:
+        {"action": "install", "plugin": "jetpack", "result": {...}}
+    """
+    return api_client.manage_plugin(slug, action, plugin)
+
+
+@mcp.tool()
+def manage_theme(slug: str, action: str, theme: str) -> dict:
+    """Install, activate, or delete a WordPress theme.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        action: "install", "activate", or "delete"
+        theme: Theme slug (e.g. "twentytwentyfour", "astra")
+
+    Returns:
+        {"action": "install", "theme": "astra", "result": {...}}
+    """
+    return api_client.manage_theme(slug, action, theme)
+
+
+@mcp.tool()
+def wp_check_updates(slug: str) -> dict:
+    """Check for available WordPress core, plugin, and theme updates.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"core": {"current": "6.5", "update": "6.6"},
+         "plugins": [{"name": "...", "current": "1.0", "new": "1.1"}],
+         "themes": [...]}
+    """
+    return api_client.wp_check_updates(slug)
+
+
+@mcp.tool()
+def wp_update_all(slug: str) -> dict:
+    """Update WordPress core, all plugins, and all themes.
+
+    Runs all updates in sequence. May take up to 2 minutes.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"core": {...}, "plugins": [...], "themes": [...]}
+    """
+    return api_client.wp_update_all(slug)
+
+
+# ── Cron Jobs ──
+
+@mcp.tool()
+def list_cron(slug: str) -> dict:
+    """List cron jobs on a site.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"jobs": [{"line": 1, "schedule": "*/5 * * * *",
+         "command": "/usr/bin/php /var/www/html/wp-cron.php"}, ...]}
+    """
+    return api_client.list_cron(slug)
+
+
+@mcp.tool()
+def add_cron(slug: str, schedule: str, command: str) -> dict:
+    """Add a cron job to a site.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        schedule: Cron schedule (e.g. "*/5 * * * *", "0 2 * * *")
+        command: Command to execute
+
+    Returns:
+        {"added": true, "result": {...}}
+    """
+    return api_client.add_cron(slug, schedule, command)
+
+
+@mcp.tool()
+def delete_cron(slug: str, line_number: int) -> dict:
+    """Delete a cron job by line number.
+
+    Get line numbers from list_cron().
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        line_number: Line number of the cron entry to delete
+
+    Returns:
+        {"deleted": true}
+    """
+    return api_client.delete_cron(slug, line_number)
+
+
+# ── SSL Certificates ──
+
+@mcp.tool()
+def ssl_info(slug: str) -> dict:
+    """Get SSL certificate information for a site.
+
+    Returns certificate details, expiry date, and issuer.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"issuer": "Let's Encrypt", "domain": "example.com",
+         "expires_at": "iso8601", "days_remaining": 60,
+         "force_https": true}
+    """
+    return api_client.get_ssl_info(slug)
+
+
+@mcp.tool()
+def ssl_renew(slug: str) -> dict:
+    """Force SSL certificate renewal via certbot.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"renewed": true, "expires_at": "iso8601"}
+    """
+    return api_client.renew_ssl(slug)
+
+
+# ── PHP Version ──
+
+@mcp.tool()
+def list_php_versions(slug: str) -> dict:
+    """List available PHP versions and the currently active one.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"versions": [{"version": "8.1", "active": false},
+         {"version": "8.2", "active": false},
+         {"version": "8.3", "active": true}]}
+    """
+    return api_client.list_php_versions(slug)
+
+
+@mcp.tool()
+def switch_php(slug: str, version: str) -> dict:
+    """Switch the active PHP version for a site.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        version: Target PHP version (e.g. "8.3", "8.2", "8.1")
+
+    Returns:
+        {"version": "8.3", "result": {...}}
+    """
+    return api_client.switch_php(slug, version)
+
+
+# ── Cache Management ──
+
+@mcp.tool()
+def cache_status(slug: str) -> dict:
+    """Get cache status (Redis, WP object cache, hit rates).
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"redis_running": true, "object_cache_enabled": true,
+         "hit_rate": 0.95, "memory_used_mb": 12}
+    """
+    return api_client.get_cache_status(slug)
+
+
+@mcp.tool()
+def cache_flush(slug: str) -> dict:
+    """Flush all caches (Redis + WP object cache).
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"flushed": true}
+    """
+    return api_client.flush_cache(slug)
+
+
+@mcp.tool()
+def cache_toggle(slug: str, enable: bool) -> dict:
+    """Enable or disable the WordPress object cache.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        enable: true to enable, false to disable
+
+    Returns:
+        {"enabled": true}
+    """
+    return api_client.toggle_cache(slug, enable)
+
+
+# ── Database Management ──
+
+@mcp.tool()
+def get_database_info(slug: str) -> dict:
+    """Get WordPress database information (size, tables, row counts).
+
+    Requires: API key with read scope. WordPress sites only.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"database": "wp_mysite", "size_mb": 45.2,
+         "tables": 12, "total_rows": 15432}
+    """
+    return api_client.wpdb_info(slug)
+
+
+@mcp.tool()
+def optimize_database(slug: str) -> dict:
+    """Optimize WordPress database tables (reduces bloat).
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"optimized": true, "tables_optimized": 12}
+    """
+    return api_client.wpdb_optimize(slug)
+
+
+@mcp.tool()
+def database_search_replace(slug: str, old: str, new: str, dry_run: bool = True) -> dict:
+    """Search and replace in WordPress database (e.g. URL migration).
+
+    Handles serialized data safely. Use dry_run=true first to preview changes.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        old: String to search for (e.g. "http://old-domain.com")
+        new: Replacement string (e.g. "https://new-domain.com")
+        dry_run: Preview only without making changes (default: true)
+
+    Returns:
+        {"replacements": 42, "tables_affected": 5, "dry_run": true}
+    """
+    return api_client.wpdb_search_replace(slug, old, new, dry_run)
+
+
+@mcp.tool()
+def list_databases(slug: str) -> dict:
+    """List all databases on a site's container.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"databases": ["wordpress", "app_db", ...]}
+    """
+    return api_client.list_databases(slug)
+
+
+@mcp.tool()
+def list_tables(slug: str, database: str) -> dict:
+    """List tables in a database.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+        database: Database name
+
+    Returns:
+        {"tables": [{"name": "wp_posts", "rows": 1234, "size_mb": 5.2}, ...]}
+    """
+    return api_client.list_tables(slug, database)
+
+
+@mcp.tool()
+def execute_query(slug: str, database: str, query: str) -> dict:
+    """Execute a SQL query on a site's database.
+
+    Supports SELECT, INSERT, UPDATE, DELETE, and DDL statements.
+    Results are limited to 1000 rows for SELECT queries.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        database: Database name
+        query: SQL query string
+
+    Returns:
+        {"columns": ["id", "title"], "rows": [[1, "Hello"], ...],
+         "affected_rows": 0, "query_time_ms": 12}
+    """
+    return api_client.execute_query(slug, database, query)
+
+
+# ── System Info ──
+
+@mcp.tool()
+def get_stack_info(slug: str) -> dict:
+    """Get detailed system stack information (OS, PHP, DB, web server versions).
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"os": "Debian 12", "kernel": "6.1.0",
+         "php": "8.3.4", "mysql": "10.11.6-MariaDB",
+         "nginx": "1.24.0", "wordpress": "6.5"}
+    """
+    return api_client.get_stack_info(slug)
+
+
+@mcp.tool()
+def get_resource_snapshot(slug: str) -> dict:
+    """Get current resource usage (CPU, memory, disk, load average).
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"cpu_percent": 12.5, "memory_mb": 384, "memory_total_mb": 512,
+         "disk_used_gb": 3.2, "disk_total_gb": 10,
+         "load_1m": 0.5, "load_5m": 0.3, "load_15m": 0.2}
+    """
+    return api_client.get_resource_snapshot(slug)
+
+
 # ── Logs ──
 
 @mcp.tool()
@@ -1178,6 +1681,120 @@ def domain_detail(domain_name: str) -> dict:
         NOT_FOUND: Domain not owned by this account
     """
     return api_client.get_domain_detail(domain_name)
+
+
+@mcp.tool()
+def link_domain(domain_name: str, site_slug: str) -> dict:
+    """Link a domain to a hosted site.
+
+    Attaches the domain to the specified site and triggers automatic
+    DNS configuration and SSL provisioning.
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+        site_slug: Site identifier to link the domain to
+
+    Returns:
+        {"success": true, "domain": "example.com",
+         "linked_site": "my-site", "message": "Domain linked"}
+
+    Errors:
+        NOT_FOUND: Domain or site not found
+        VALIDATION_ERROR: Domain already linked to another site
+    """
+    return api_client.link_domain(domain_name, site_slug)
+
+
+@mcp.tool()
+def domain_settings(domain_name: str, auto_renew: bool = None, whois_privacy: bool = None, locked: bool = None) -> dict:
+    """Update domain settings (auto-renew, WHOIS privacy, registrar lock).
+
+    Only provided (non-None) fields are updated.
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+        auto_renew: Enable/disable automatic renewal
+        whois_privacy: Enable/disable WHOIS privacy protection
+        locked: Enable/disable registrar lock (prevents unauthorized transfers)
+
+    Returns:
+        {"success": true, "domain": "example.com",
+         "auto_renew": true, "whois_privacy": true, "locked": true}
+
+    Errors:
+        NOT_FOUND: Domain not found or not owned by account
+    """
+    return api_client.domain_settings(domain_name, auto_renew, whois_privacy, locked)
+
+
+@mcp.tool()
+def list_domain_dns(domain_name: str) -> list:
+    """List all DNS records for a domain.
+
+    Returns DNS records at the domain level (independent of site-level
+    manage_dns). Use this for domains that may not be linked to a site.
+
+    Requires: API key with read scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+
+    Returns:
+        [{"id": "record-id", "type": "A", "subdomain": "www",
+          "value": "1.2.3.4", "ttl": 3600}]
+
+    Errors:
+        NOT_FOUND: Domain not found or not owned by account
+    """
+    return api_client.list_domain_dns(domain_name)
+
+
+@mcp.tool()
+def add_domain_dns(domain_name: str, record_type: str, value: str, subdomain: str = "", ttl: int = 3600, priority: int = None) -> dict:
+    """Add a DNS record to a domain.
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+        record_type: "A", "AAAA", "CNAME", "MX", "TXT", or "SRV"
+        value: Record value (e.g. "1.2.3.4" for A, "mail.example.com" for MX)
+        subdomain: Subdomain part (e.g. "www", "mail"). Empty for apex domain.
+        ttl: Time to live in seconds (default: 3600)
+        priority: MX priority (required for MX records)
+
+    Returns:
+        {"success": true, "record": {"id": "...", "type": "A",
+         "subdomain": "www", "value": "1.2.3.4", "ttl": 3600}}
+
+    Errors:
+        VALIDATION_ERROR: Missing value, invalid record type
+        NOT_FOUND: Domain not found
+    """
+    return api_client.add_domain_dns(domain_name, record_type, value, subdomain, ttl, priority)
+
+
+@mcp.tool()
+def delete_domain_dns(domain_name: str, record_id: str) -> dict:
+    """Delete a DNS record from a domain.
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+        record_id: ID of the DNS record to delete (from list_domain_dns)
+
+    Returns:
+        {"success": true, "message": "DNS record deleted"}
+
+    Errors:
+        NOT_FOUND: Domain or record not found
+    """
+    return api_client.delete_domain_dns(domain_name, record_id)
 
 
 # ── Modules ──
