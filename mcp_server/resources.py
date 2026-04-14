@@ -2,7 +2,7 @@
 
 import json
 
-from . import api_client
+import borealhost_sdk as api_client
 
 
 def register(mcp):

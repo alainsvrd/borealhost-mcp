@@ -8,7 +8,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from . import api_client
+import borealhost_sdk as api_client
 
 _INSTRUCTIONS = (Path(__file__).parent / "instructions.md").read_text()
 
@@ -1530,6 +1530,271 @@ def get_resource_snapshot(slug: str) -> dict:
          "load_1m": 0.5, "load_5m": 0.3, "load_15m": 0.2}
     """
     return api_client.get_resource_snapshot(slug)
+
+
+# ── Cloudflare CDN ──
+
+@mcp.tool()
+def cloudflare_proxy_status(slug: str) -> dict:
+    """Get Cloudflare proxy (CDN) status for a site.
+
+    Shows whether traffic is routed through Cloudflare's CDN (orange cloud)
+    or goes direct to origin (grey cloud / DNS-only).
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"domain": "my-site.borealhost.ai", "has_record": true,
+         "proxied": true, "ip": "1.2.3.4"}
+    """
+    return api_client.cf_proxy_status(slug)
+
+
+@mcp.tool()
+def cloudflare_set_proxy(slug: str, proxied: bool) -> dict:
+    """Enable or disable Cloudflare CDN proxy for a site.
+
+    When enabled (orange cloud): traffic goes through Cloudflare's CDN,
+    gets caching, DDoS protection, and SSL termination at the edge.
+    When disabled (grey cloud): traffic goes directly to origin server.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        proxied: true to enable CDN proxy, false to disable
+
+    Returns:
+        {"domain": "my-site.borealhost.ai", "proxied": true, "ip": "1.2.3.4"}
+    """
+    return api_client.cf_set_proxy(slug, proxied)
+
+
+@mcp.tool()
+def cloudflare_purge_cache(slug: str, urls: list = None) -> dict:
+    """Purge Cloudflare CDN cache for a site.
+
+    Without urls: purges all cached content for the site's subdomain.
+    With urls: purges only the specified URLs (max 30 per call).
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        urls: Optional list of specific URLs to purge
+              (e.g. ["https://my-site.borealhost.ai/style.css"])
+
+    Returns:
+        {"purged": true, "scope": "host", "domain": "my-site.borealhost.ai"}
+    """
+    return api_client.cf_cache_purge(slug, urls)
+
+
+# ── FTP Accounts ──
+
+@mcp.tool()
+def list_ftp_accounts(slug: str) -> dict:
+    """List FTP accounts on a site.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"accounts": [{"username": "ftpuser", "home": "/var/www/html", "uid": 1001}]}
+    """
+    return api_client.list_ftp_accounts(slug)
+
+
+@mcp.tool()
+def create_ftp_account(slug: str, username: str, password: str, home_dir: str = "/var/www/html") -> dict:
+    """Create an FTP account on a site.
+
+    The user is chrooted to the specified directory. Password must be
+    at least 8 characters. Username must be lowercase alphanumeric.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        username: FTP username (lowercase, max 32 chars)
+        password: Password (min 8 chars)
+        home_dir: Chroot directory (default: /var/www/html)
+
+    Returns:
+        {"success": true, "username": "ftpuser", "home_dir": "/var/www/html"}
+    """
+    return api_client.create_ftp_account(slug, username, password, home_dir)
+
+
+@mcp.tool()
+def remove_ftp_account(slug: str, username: str) -> dict:
+    """Remove an FTP account from a site.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        username: FTP username to remove
+
+    Returns:
+        {"removed": true, "username": "ftpuser"}
+    """
+    return api_client.remove_ftp_account(slug, username)
+
+
+# ── Alert Rules ──
+
+@mcp.tool()
+def list_alert_rules(slug: str) -> list:
+    """List user-configurable alert rules for a site.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        [{"id": "uuid", "metric": "disk", "operator": "gt",
+          "threshold": 90, "severity": "warning", "enabled": true,
+          "cooldown_minutes": 30, "notify_email": true}]
+    """
+    return api_client.list_alert_rules(slug)
+
+
+@mcp.tool()
+def create_alert_rule(slug: str, metric: str, threshold: float,
+                      operator: str = "gt", severity: str = "warning",
+                      cooldown_minutes: int = 30, notify_email: bool = True,
+                      notify_webhook: str = "") -> dict:
+    """Create an alert rule to monitor CPU, memory, or disk usage.
+
+    When the metric crosses the threshold, a notification is sent via
+    email and/or webhook. Max 10 rules per site.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        metric: "cpu", "memory", or "disk" (percentage-based)
+        threshold: Threshold value 0-100 (e.g. 90 for 90%)
+        operator: "gt" (greater than) or "lt" (less than). Default: "gt"
+        severity: "warning" or "critical". Default: "warning"
+        cooldown_minutes: Min minutes between repeated alerts. Default: 30
+        notify_email: Send email notification. Default: true
+        notify_webhook: Optional webhook URL for POST notifications
+
+    Returns:
+        {"id": "uuid", "metric": "disk", "threshold": 90, ...}
+    """
+    return api_client.create_alert_rule(
+        slug, metric, threshold, operator, severity,
+        cooldown_minutes, notify_email, notify_webhook,
+    )
+
+
+@mcp.tool()
+def delete_alert_rule(slug: str, rule_id: str) -> dict:
+    """Delete an alert rule.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        rule_id: UUID of the alert rule to delete
+
+    Returns:
+        {"deleted": true, "id": "uuid"}
+    """
+    return api_client.delete_alert_rule(slug, rule_id)
+
+
+# ── Security Scanning ──
+
+@mcp.tool()
+def run_malware_scan(slug: str, path: str = "") -> dict:
+    """Run a ClamAV malware scan on a site's container.
+
+    Scans the web root (or specified path) for malware, viruses, and trojans.
+    ClamAV is installed automatically if not present. Excludes node_modules,
+    vendor, .git, and cache directories.
+
+    May take up to 5 minutes for large sites.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        path: Directory to scan (default: /var/www/html)
+
+    Returns:
+        {"infected_files": [{"path": "/var/www/html/shell.php", "threat": "Php.Malware.Agent"}],
+         "scanned_count": 1234, "infected_count": 1, "scan_time_s": 45.2}
+    """
+    return api_client.malware_scan(slug, path)
+
+
+# cloudflare_analytics disabled — zone-wide only on free plan, local metrics are per-site
+
+
+# ── IP Firewall ──
+
+@mcp.tool()
+def list_firewall_rules(slug: str) -> dict:
+    """List IP allow/deny firewall rules for a site.
+
+    Rules are implemented as Nginx allow/deny directives per container.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"rules": [{"ip": "1.2.3.4", "action": "deny"},
+         {"ip": "10.0.0.0/8", "action": "allow"}]}
+    """
+    return api_client.list_firewall_rules(slug)
+
+
+@mcp.tool()
+def add_firewall_rule(slug: str, ip: str, action: str = "deny") -> dict:
+    """Add an IP firewall rule (allow or deny) and reload Nginx.
+
+    Supports IPv4, IPv6, and CIDR notation. Max 100 rules per site.
+    If a rule already exists for the IP, the action is updated.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        ip: IP address or CIDR (e.g. "1.2.3.4", "10.0.0.0/8", "2001:db8::/32")
+        action: "deny" (block) or "allow" (whitelist). Default: "deny"
+
+    Returns:
+        {"added": true, "ip": "1.2.3.4", "action": "deny"}
+    """
+    return api_client.add_firewall_rule(slug, ip, action)
+
+
+@mcp.tool()
+def remove_firewall_rule(slug: str, ip: str) -> dict:
+    """Remove an IP firewall rule and reload Nginx.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        ip: IP address or CIDR to remove (must match exactly)
+
+    Returns:
+        {"removed": true, "ip": "1.2.3.4"}
+    """
+    return api_client.remove_firewall_rule(slug, ip)
 
 
 # ── Logs ──
