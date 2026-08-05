@@ -76,7 +76,7 @@ BorealHost MCP exposes **47 tools** across the full hosting lifecycle:
 - `decommission` — Delete site (7-day grace period)
 
 ### Applications
-- `install_app` — Install from templates: Django, Laravel, Next.js, Node.js, Nuxt.js, Rails, static, Forge
+- `install_app` — Install from templates: Django, Laravel, Next.js, Node.js, Nuxt.js, Rails, static
 - `get_app_status` / `list_apps` — Monitor installations
 
 ### File Management
@@ -99,7 +99,7 @@ BorealHost MCP exposes **47 tools** across the full hosting lifecycle:
 - `get_logs` — Retrieve error, access, and PHP logs
 
 ### Modules
-- `list_modules` / `toggle_module` — Enable/disable AI modules (chatbot, SEO, translation, content)
+- `list_modules` / `toggle_module` — Enable/disable AI modules (SEO, translation, content)
 
 ### Account & Billing
 - `update_account` / `delete_account` — Profile management
@@ -150,8 +150,8 @@ Agent: complete_checkout("chk_...")
 Agent: get_checkout_status("chk_...")  # poll until completed
 → {"status": "completed", "site_slug": "my-new-site"}
 
-Agent: deploy("my-new-site")
-→ {"success": true}
+Agent: get_site_status("my-new-site")
+→ {"status": "active", "url": "https://my-new-site.borealhost.ai"}
 ```
 
 ## Authentication

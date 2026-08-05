@@ -9,6 +9,7 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
 import borealhost_sdk as api_client
+from . import naming  # noqa: F401 — runs validate() on import; drift → ImportError
 
 _INSTRUCTIONS = (Path(__file__).parent / "instructions.md").read_text()
 
@@ -256,8 +257,12 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
     The checkout must be in "ready" status.
 
     Two payment methods:
-    - "stripe_checkout" (default): Returns a Stripe-hosted payment URL.
-      Present this URL to the human user. Then poll get_checkout_status()
+    - "stripe_checkout" (default): Returns a short, chat-safe payment URL.
+      **Present `payment_url` to the human — NOT `stripe_checkout_url`.**
+      The raw Stripe URL has a required `#fragment` that chat UIs routinely
+      strip when rendering markdown links, which causes Stripe to show
+      "page not found". `payment_url` is a short BorealHost redirect that
+      preserves the fragment via HTTP 302. Then poll get_checkout_status()
       until status becomes "completed". The API key appears in the first
       poll after payment (shown once, then cleared).
     - "stripe_payment_method": Charges a Stripe PaymentMethod directly.
@@ -271,8 +276,9 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
 
     Returns (stripe_checkout):
         {"id": "uuid", "status": "awaiting_payment",
+         "payment_url": "https://borealhost.ai/pay/<id>/?s=<secret>",
          "stripe_checkout_url": "https://checkout.stripe.com/c/pay/...",
-         "message": "Open the stripe_checkout_url to complete payment..."}
+         "message": "Present payment_url to the human..."}
 
     Returns (stripe_payment_method):
         {"id": "uuid", "status": "completed", "api_key": "bh_...",
@@ -382,23 +388,6 @@ def manage_dns(slug: str, action: str, record_type: str, subdomain: str = "", va
     return api_client.manage_dns(slug, action, record_type, subdomain, value, ttl)
 
 
-@mcp.tool()
-def deploy(slug: str) -> dict:
-    """Trigger a deployment for a site.
-
-    Requires: API key with write scope. This may take up to 60 seconds.
-
-    Args:
-        slug: Site identifier
-
-    Returns:
-        {"success": true, "message": "Deployment triggered"}
-
-    Errors:
-        NOT_FOUND: Unknown slug
-    """
-    return api_client.deploy(slug)
-
 
 @mcp.tool()
 def install_app(slug: str, template: str, app_name: str, db_type: str = "none", domain: str = "", display_name: str = "") -> dict:
@@ -411,7 +400,7 @@ def install_app(slug: str, template: str, app_name: str, db_type: str = "none", 
     Args:
         slug: Site identifier
         template: App template slug. Available: django, laravel, nextjs, nodejs,
-                  nuxtjs, rails, static, forge
+                  nuxtjs, rails, static
         app_name: Short name for the app (2-50 chars, lowercase alphanumeric + hyphens).
                   Used as subdomain: {app_name}.{site_domain}
         db_type: Database type. "none", "mysql", or "postgresql" (depends on template)
@@ -419,7 +408,7 @@ def install_app(slug: str, template: str, app_name: str, db_type: str = "none", 
         display_name: Human-friendly name (default: derived from app_name)
 
     Returns:
-        {"id": "uuid", "app_name": "forge", "status": "installing",
+        {"id": "uuid", "app_name": "myapp", "status": "installing",
          "message": "Installation started. Poll for progress."}
 
     Errors:
@@ -442,7 +431,7 @@ def get_app_status(slug: str, app_id: str) -> dict:
         app_id: App ID from install_app() response
 
     Returns:
-        {"id": "uuid", "app_name": "forge", "status": "running"|"installing"|"failed",
+        {"id": "uuid", "app_name": "myapp", "status": "running"|"installing"|"failed",
          "install_log": "..."}
 
     Statuses: "installing", "running", "stopped", "failed", "uninstalled"
@@ -460,8 +449,8 @@ def list_apps(slug: str) -> dict:
         slug: Site identifier
 
     Returns:
-        {"apps": [{"id": "uuid", "app_name": "forge", "template_slug": "forge",
-         "status": "running", "domain": "forge.mysite.borealhost.ai"}]}
+        {"apps": [{"id": "uuid", "app_name": "myapp", "template_slug": "django",
+         "status": "running", "domain": "myapp.mysite.borealhost.ai"}]}
     """
     return api_client.list_apps(slug)
 
@@ -1593,11 +1582,17 @@ def cloudflare_purge_cache(slug: str, urls: list = None) -> dict:
     return api_client.cf_cache_purge(slug, urls)
 
 
-# ── FTP Accounts ──
+# ── SFTP Accounts ──
+# Chrooted SFTP logins on the site's container. Tool names keep the "ftp"
+# spelling for backward compatibility; there is no FTP daemon and port 21 is
+# not reachable.
 
 @mcp.tool()
 def list_ftp_accounts(slug: str) -> dict:
-    """List FTP accounts on a site.
+    """List SFTP accounts on a site.
+
+    Also returns the host and port to connect to. Do not use the site's domain
+    for SFTP: it is Cloudflare-proxied and only carries HTTP(S).
 
     Requires: API key with read scope.
 
@@ -1605,44 +1600,48 @@ def list_ftp_accounts(slug: str) -> dict:
         slug: Site identifier
 
     Returns:
-        {"accounts": [{"username": "ftpuser", "home": "/var/www/html", "uid": 1001}]}
+        {"accounts": [{"username": "sftpuser", "home": "/wordpress", "uid": 1001}],
+         "configured": true,
+         "connection": {"host": "1.2.3.4", "port": 9312, "protocol": "SFTP"}}
     """
     return api_client.list_ftp_accounts(slug)
 
 
 @mcp.tool()
-def create_ftp_account(slug: str, username: str, password: str, home_dir: str = "/var/www/html") -> dict:
-    """Create an FTP account on a site.
+def create_ftp_account(slug: str, username: str, password: str, home_dir: str = "") -> dict:
+    """Create an SFTP account on a site.
 
-    The user is chrooted to the specified directory. Password must be
+    The account is chrooted to /var/www and lands in home_dir. Password must be
     at least 8 characters. Username must be lowercase alphanumeric.
 
     Requires: API key with write scope.
 
     Args:
         slug: Site identifier
-        username: FTP username (lowercase, max 32 chars)
+        username: SFTP username (lowercase, max 32 chars)
         password: Password (min 8 chars)
-        home_dir: Chroot directory (default: /var/www/html)
+        home_dir: Landing directory inside /var/www. Leave empty to land at
+            /var/www itself, which lists every site directory.
 
     Returns:
-        {"success": true, "username": "ftpuser", "home_dir": "/var/www/html"}
+        {"success": true, "username": "sftpuser", "home_dir": "/wordpress",
+         "protocol": "sftp"}
     """
     return api_client.create_ftp_account(slug, username, password, home_dir)
 
 
 @mcp.tool()
 def remove_ftp_account(slug: str, username: str) -> dict:
-    """Remove an FTP account from a site.
+    """Remove an SFTP account from a site.
 
     Requires: API key with write scope.
 
     Args:
         slug: Site identifier
-        username: FTP username to remove
+        username: SFTP username to remove
 
     Returns:
-        {"removed": true, "username": "ftpuser"}
+        {"removed": true, "username": "sftpuser"}
     """
     return api_client.remove_ftp_account(slug, username)
 
@@ -1872,6 +1871,11 @@ def register_domain(
     country: str = "CA",
     period: int = 1,
     ca_legal_type: str = "",
+    usage_mode: str = "site",
+    nameservers: list = None,
+    forward_url: str = "",
+    forward_type: str = "301",
+    forward_include_path: bool = True,
 ) -> dict:
     """Register a new domain with WHOIS contact info and Stripe billing.
 
@@ -1892,6 +1896,19 @@ def register_domain(
         postal_code: Postal/ZIP code (e.g. "H2X 1Y4")
         country: ISO 3166-1 alpha-2 country code (default: "CA")
         period: Registration period in years (1–10, default: 1)
+        usage_mode: What the domain points at.
+                    "site" (default) links it to the billing subscription's
+                    site with automatic DNS + Nginx + SSL.
+                    "external_ns" delegates it to `nameservers` — the domain is
+                    registered here but hosted elsewhere; we manage no DNS.
+                    "dns_only" keeps it on our DNS with no site behind it.
+                    "forward" redirects visitors to `forward_url`.
+        nameservers: Ordered list of 2–6 nameserver hostnames. Required when
+                     usage_mode="external_ns" (e.g. ["ns1.other.com", "ns2.other.com"])
+        forward_url: Redirect target, required when usage_mode="forward"
+                     (e.g. "https://example.org")
+        forward_type: "301" permanent (default) or "302" temporary
+        forward_include_path: Append the visitor's path to the target (default: True)
         ca_legal_type: Required for .ca domains. CIRA legal types:
                        "CCO" (Canadian citizen), "RES" (permanent resident),
                        "CCT" (corporation), "GOV" (government), "EDU" (education),
@@ -1924,6 +1941,11 @@ def register_domain(
     return api_client.register_domain(
         domain, contact, period,
         ca_legal_type=ca_legal_type or None,
+        usage_mode=usage_mode or None,
+        nameservers=nameservers or None,
+        forward_url=forward_url or None,
+        forward_type=forward_type or None,
+        forward_include_path=forward_include_path,
     )
 
 
@@ -1949,6 +1971,56 @@ def domain_detail(domain_name: str) -> dict:
 
 
 @mcp.tool()
+def list_subdomains(domain_name: str) -> list:
+    """List subdomain DNS records for a domain you own.
+
+    Requires: API key with read scope.
+
+    Args:
+        domain_name: Registrable domain (e.g. "example.com")
+
+    Returns:
+        [{"fqdn": "blog.example.com", "subdomain": "blog",
+          "record_type": "A", "value": "1.2.3.4", "is_auto": true}, ...]
+
+    Errors:
+        NOT_FOUND: Domain not found
+    """
+    return api_client.list_subdomains(domain_name)
+
+
+@mcp.tool()
+def add_subdomain(domain_name: str, subdomain: str) -> dict:
+    """Create and route a subdomain of a site-linked domain.
+
+    Creates the DNS A record (if absent) pointing at the site's server,
+    then configures the nginx vhost and SSL certificate on that server.
+    The domain must already be linked to a site (see link_domain).
+
+    Idempotent: if the DNS record already exists and points at the site's
+    server, the nginx/SSL steps are (re)applied — safe to re-call, e.g. to
+    retry SSL after DNS propagation. May take up to 3 minutes when a
+    certificate is issued.
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Registrable domain linked to a site (e.g. "example.com")
+        subdomain: Subdomain label only, no dots (e.g. "blog")
+
+    Returns:
+        {"fqdn": "blog.example.com", "domain": "example.com",
+         "site": "my-site", "message": "..."}
+
+    Errors:
+        NOT_FOUND: Domain not found
+        VALIDATION_ERROR: Domain not linked to a site, invalid label, or
+            an existing record points at a different server
+    """
+    return api_client.add_subdomain(domain_name, subdomain)
+
+
+@mcp.tool()
 def link_domain(domain_name: str, site_slug: str) -> dict:
     """Link a domain to a hosted site.
 
@@ -1970,6 +2042,64 @@ def link_domain(domain_name: str, site_slug: str) -> dict:
         VALIDATION_ERROR: Domain already linked to another site
     """
     return api_client.link_domain(domain_name, site_slug)
+
+
+@mcp.tool()
+def set_domain_usage(
+    domain_name: str,
+    usage_mode: str,
+    site_slug: str = "",
+    nameservers: list = None,
+    forward_url: str = "",
+    forward_type: str = "301",
+    forward_include_path: bool = True,
+) -> dict:
+    """Set what a registered domain points at — a site, someone else's
+    nameservers, our DNS with no site, or a redirect to another URL.
+
+    Use this to park a domain, hand it to an external host, or forward it.
+    Switching modes tears down the previous one (a forwarded domain that
+    becomes a site domain loses its redirect, and vice versa).
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+        usage_mode: "site" — link it to a hosted site (needs site_slug);
+                    "external_ns" — delegate to the customer's own nameservers
+                    (needs nameservers), we stop managing its DNS entirely;
+                    "dns_only" — our nameservers, records edited by hand,
+                    nothing served;
+                    "forward" — our nameservers plus an HTTP redirect to
+                    forward_url (needs forward_url)
+        site_slug: Site to link to, when usage_mode="site"
+        nameservers: Ordered list of 2–6 nameserver hostnames, when
+                     usage_mode="external_ns"
+        forward_url: Redirect target, when usage_mode="forward"
+        forward_type: "301" permanent (default) or "302" temporary
+        forward_include_path: Append the visitor's path to the target (default: True)
+
+    Returns:
+        {"domain": "example.com", "usage_mode": "forward",
+         "forward_url": "https://example.org",
+         "configuration": {"dns": true, "nginx": true, "ssl": false, ...}}
+
+        For forward mode, ssl=false usually just means DNS has not propagated
+        yet — call this tool again a few minutes later to finish the cert.
+
+    Errors:
+        NOT_FOUND: Domain or site not found
+        VALIDATION_ERROR: Bad nameserver hostname, bad redirect URL,
+                          missing site_slug, or a self-referential redirect
+    """
+    return api_client.set_domain_usage(
+        domain_name, usage_mode,
+        site_slug=site_slug or None,
+        nameservers=nameservers or None,
+        forward_url=forward_url or None,
+        forward_type=forward_type or None,
+        forward_include_path=forward_include_path,
+    )
 
 
 @mcp.tool()
@@ -2107,6 +2237,880 @@ def toggle_module(slug: str, module_name: str) -> dict:
         VALIDATION_ERROR: Invalid module name
     """
     return api_client.toggle_module(slug, module_name)
+
+
+# ── On-demand compute (LeaseWeb Public Cloud, hourly, Canada) ──
+
+@mcp.tool()
+def list_compute_types() -> dict:
+    """List on-demand compute instance types with hourly CAD prices.
+
+    On-demand instances are real cloud VMs in Canada (Montreal region),
+    billed per minute (1-hour minimum) post-paid onto your existing
+    BorealHost subscription. Use them for short-lived extra compute
+    (builds, batch jobs, experiments).
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"region": "ca-central-1", "currency": "CAD",
+         "billing": "hourly, post-paid; billing runs until the instance is terminated",
+         "types": [{"type": "lsw.c3.large", "vcpu": 2, "memory_gb": 3,
+                    "hourly_price_cad": 0.08, "min_disk_gb": 5,
+                    "storage_types": ["CENTRAL", "LOCAL"]}, ...]}
+    """
+    return api_client.list_compute_types()
+
+
+@mcp.tool()
+def list_compute_images() -> dict:
+    """List OS images available for on-demand compute instances.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"images": [{"id": "UBUNTU_24_04_64BIT", "name": "Ubuntu 24.04 LTS (x86_64)",
+                     "family": "linux", "flavour": "ubuntu"}, ...]}
+    """
+    return api_client.list_compute_images()
+
+
+@mcp.tool()
+def launch_compute_instance(instance_type: str, image_id: str, name: str = "",
+                            ssh_public_key: str = "", user_data: str = "",
+                            root_disk_size: int = 0, storage_type: str = "CENTRAL",
+                            max_lifetime_hours: int = 0) -> dict:
+    """Launch an on-demand hourly compute instance (Canada, CAD).
+
+    Billing starts at launch (per minute, 1-hour minimum) and runs until
+    terminate_compute_instance — stopping does NOT stop the charge. Every
+    instance has a hard TTL
+    (max_lifetime_hours, default 72h) after which it is auto-terminated.
+    Usage is metered onto your existing BorealHost subscription; an active
+    subscription is required.
+
+    Requires: API key with write scope.
+
+    Args:
+        instance_type: From list_compute_types, e.g. "lsw.c3.large"
+        image_id: From list_compute_images, e.g. "UBUNTU_24_04_64BIT"
+        name: Optional label for the instance
+        ssh_public_key: Public key installed as root access. Mutually exclusive
+                        with user_data (provider limitation) — provide exactly one.
+        user_data: cloud-init config (plain text #cloud-config). Use
+                   ssh_authorized_keys inside it if you need a key AND user data.
+        root_disk_size: GB (default max(min_disk, 25))
+        storage_type: "CENTRAL" (redundant) or "LOCAL" (faster I/O)
+        max_lifetime_hours: Hard TTL, 1-336 (default 72)
+
+    Returns:
+        Instance dict: {"id", "state": "launching", "public_ip", "instance_type",
+        "hourly_price_cad", "terminate_after", ...}. Poll get_compute_instance
+        until state is "running" and public_ip is set (~1-3 min).
+
+    Errors:
+        PAYMENT_REQUIRED: No active subscription to bill against
+        LIMIT_EXCEEDED: Concurrent instance cap reached
+        SPEND_CAP_EXCEEDED: Monthly compute spend cap reached
+        VALIDATION_ERROR: Bad type/image/disk/TTL, or both/neither of
+                          ssh_public_key and user_data
+    """
+    kwargs = {}
+    if root_disk_size:
+        kwargs["root_disk_size"] = root_disk_size
+    if max_lifetime_hours:
+        kwargs["max_lifetime_hours"] = max_lifetime_hours
+    return api_client.launch_compute_instance(
+        instance_type, image_id, name=name, ssh_public_key=ssh_public_key,
+        user_data=user_data, storage_type=storage_type, **kwargs,
+    )
+
+
+@mcp.tool()
+def list_compute_instances(include_terminated: bool = False) -> dict:
+    """List your on-demand compute instances with month-to-date spend.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"instances": [...], "month_to_date_spend_cad": 12.34,
+         "monthly_spend_cap_cad": 500.0}
+    """
+    return api_client.list_compute_instances(include_terminated=include_terminated)
+
+
+@mcp.tool()
+def get_compute_instance(instance_id: str) -> dict:
+    """Get live details for a compute instance (state, public IP, accrued cost).
+
+    State is synced from the cloud provider on each call. SSH as root once
+    state is "running" and public_ip is set.
+
+    Requires: API key with read scope.
+
+    Args:
+        instance_id: Instance UUID from launch_compute_instance / list
+
+    Returns:
+        {"id", "state", "public_ip", "hourly_price_cad", "accrued_cad",
+         "terminate_after", ...}
+    """
+    return api_client.get_compute_instance(instance_id)
+
+
+@mcp.tool()
+def start_compute_instance(instance_id: str) -> dict:
+    """Start a stopped compute instance.
+
+    Requires: API key with write scope.
+    """
+    return api_client.start_compute_instance(instance_id)
+
+
+@mcp.tool()
+def stop_compute_instance(instance_id: str) -> dict:
+    """Stop a compute instance. WARNING: hourly billing continues while stopped.
+
+    Use terminate_compute_instance to stop the charges permanently.
+
+    Requires: API key with write scope.
+    """
+    return api_client.stop_compute_instance(instance_id)
+
+
+@mcp.tool()
+def reboot_compute_instance(instance_id: str) -> dict:
+    """Reboot a running compute instance.
+
+    Requires: API key with write scope.
+    """
+    return api_client.reboot_compute_instance(instance_id)
+
+
+@mcp.tool()
+def terminate_compute_instance(instance_id: str) -> dict:
+    """Permanently terminate a compute instance — this stops hourly billing.
+
+    The instance and its disk are destroyed and cannot be recovered. Copy any
+    results off the instance before terminating.
+
+    Requires: API key with write scope.
+
+    Returns:
+        Final instance dict with state "terminated" and total accrued_cad.
+    """
+    return api_client.terminate_compute_instance(instance_id)
+
+
+# ── Compute volumes (persistent, type-swappable machines) ──
+
+
+@mcp.tool()
+def list_compute_volumes() -> dict:
+    """List your compute volumes — machines that survive instance termination.
+
+    A volume is a whole machine (packages, drivers, services, users, data)
+    stored in Canada. Detaching destroys the instance but keeps the machine;
+    attaching restores it onto a fresh instance, optionally of a DIFFERENT
+    type. That is how you move a workload from a small CPU box to a big GPU
+    box without rebuilding it.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"volumes": [{"id", "name", "state", "instance_type", "stored_gb",
+        "has_snapshot", "instance": {...} or null}, ...],
+        "price_cad_per_gb_month": 0.03}
+
+        state is one of: creating, attached, detaching, detached, attaching,
+        error. Only "attached" has a running instance you can log into.
+    """
+    return api_client.list_compute_volumes()
+
+
+@mcp.tool()
+def get_compute_volume(volume_id: str) -> dict:
+    """Get a volume's live state, its instance, and its monthly storage cost.
+
+    Requires: API key with read scope.
+
+    Returns:
+        Volume dict plus "monthly_storage_cad". After attach, poll this until
+        instance.state is "running" — then allow a few more minutes for the
+        restore to finish and the machine to reboot into itself.
+    """
+    return api_client.get_compute_volume(volume_id)
+
+
+@mcp.tool()
+def create_compute_volume(name: str, image_id: str, instance_type: str,
+                          ssh_public_key: str, root_disk_size: int = 0) -> dict:
+    """Create a persistent machine and boot its first instance.
+
+    Start here, then set the machine up however you like (install packages,
+    drivers, models). Everything you do becomes part of the volume the first
+    time you detach or snapshot it.
+
+    While attached you pay hourly compute; while detached you pay only for
+    stored bytes (CA$0.03/GB/month). Stopping an instance does NOT save money
+    on this provider — detaching is what stops the compute charge.
+
+    Requires: API key with write scope, and an active subscription.
+
+    Args:
+        name: Label for the volume, e.g. "trainer"
+        image_id: From list_compute_images, e.g. "UBUNTU_24_04_64BIT".
+                  Cannot change later — restores must land on the same OS.
+        instance_type: From list_compute_types, e.g. "lsw.g6.xlarge".
+                       CAN change on every later attach.
+        ssh_public_key: Required. Volume instances always boot via cloud-init,
+                        so this is the only way in.
+        root_disk_size: GB. Defaults to the type's minimum (or 25).
+
+    Returns:
+        Volume dict with state "attached". Poll get_compute_volume until
+        instance.state is "running" (~1-3 min).
+
+    Errors:
+        PAYMENT_REQUIRED: No active subscription
+        LIMIT_EXCEEDED: Volume cap reached
+        NOT_AVAILABLE: Volumes not enabled on this deployment
+    """
+    kwargs = {}
+    if root_disk_size:
+        kwargs["root_disk_size"] = root_disk_size
+    return api_client.create_compute_volume(
+        name, image_id, instance_type, ssh_public_key, **kwargs)
+
+
+@mcp.tool()
+def adopt_compute_instance(instance_id: str, name: str = "") -> dict:
+    """Turn an instance you are ALREADY running into a persistent volume.
+
+    Use this when you launched something, set it up, and then decided you want
+    to keep it. Nothing reboots and no data moves — the machine you have
+    becomes the volume, and you can detach it afterwards to stop paying for
+    compute while keeping the machine. Beats creating a volume and rebuilding.
+
+    Only instances launched with an ssh_public_key qualify. One launched with
+    your own user_data carries only your key, and a key cannot be added to a
+    machine we cannot already log into — check "managed_ssh" on the instance.
+
+    Requires: API key with write scope, and an active subscription.
+
+    Args:
+        instance_id: A running lsw.* instance you own
+        name: Label for the volume (defaults to the instance name)
+
+    Returns:
+        Volume dict with state "attached", wrapping that same instance. No
+        snapshot exists yet — the first one is taken on detach or snapshot.
+
+    Errors:
+        CONFLICT: Not running, already a volume, BorealHost Metal, or launched
+                  without BorealHost management access
+    """
+    return api_client.adopt_compute_instance(instance_id, name=name)
+
+
+@mcp.tool()
+def detach_compute_volume(volume_id: str) -> dict:
+    """Queue: snapshot the machine, verify it, then destroy the instance.
+
+    This is how you stop paying for compute while keeping your work.
+
+    ASYNCHRONOUS. Returns immediately with state "detaching" — it does NOT mean
+    the detach finished. The capture takes minutes (roughly 1 min per 10 GB plus
+    verification), so it runs in a background worker. Poll get_compute_volume
+    until state is "detached" (done) or "error" (failed).
+
+    Safety: if the snapshot or its verification fails, the instance is left
+    RUNNING and the volume goes to state "error". Your data is never traded
+    for a tidy state machine. Retry the detach once you have fixed the cause.
+
+    Requires: API key with write scope.
+
+    Returns:
+        Volume dict with state "detaching". Poll for the outcome.
+    """
+    return api_client.detach_compute_volume(volume_id)
+
+
+@mcp.tool()
+def attach_compute_volume(volume_id: str, ssh_public_key: str,
+                          instance_type: str = "",
+                          root_disk_size: int = 0) -> dict:
+    """Restore a detached volume onto a fresh instance — optionally a new type.
+
+    Pass a different instance_type to move the same machine to different
+    hardware: this is the closest thing to changing instance type that the
+    provider allows, since it has no resize API at all.
+
+    The restore runs at first boot and the machine reboots into itself, so the
+    instance answers SSH BEFORE it is ready. Poll get_compute_volume and give
+    it a few minutes (measured: ~6 min for a 10 GB GPU machine end to end).
+
+    The machine keeps its SSH host keys, so your client will not warn about a
+    changed host identity.
+
+    Requires: API key with write scope.
+
+    Args:
+        volume_id: A volume in state "detached"
+        ssh_public_key: Required — installed via cloud-init at boot
+        instance_type: Defaults to the type it last ran on
+        root_disk_size: GB. May grow, never shrink below the volume's size.
+
+    Returns:
+        Volume dict with state "attached" and a new instance.
+
+    Errors:
+        CONFLICT: Volume is not detached, or has no snapshot yet
+    """
+    kwargs = {}
+    if instance_type:
+        kwargs["instance_type"] = instance_type
+    if root_disk_size:
+        kwargs["root_disk_size"] = root_disk_size
+    return api_client.attach_compute_volume(
+        volume_id, ssh_public_key=ssh_public_key, **kwargs)
+
+
+@mcp.tool()
+def snapshot_compute_volume(volume_id: str,
+                            quiesce_units: list = None) -> dict:
+    """Queue a checkpoint snapshot without detaching — before a risky change.
+
+    ASYNCHRONOUS. Returns immediately with state "snapshotting"; poll
+    get_compute_volume until it is back to "attached" (done) or "error".
+
+    Named systemd units are stopped for the capture so the snapshot is
+    application-consistent (a live database directory copied mid-write is not
+    reliably restorable). The worker restarts nothing — reboot or start them
+    yourself afterwards.
+
+    Requires: API key with write scope.
+
+    Args:
+        volume_id: A volume in state "attached"
+        quiesce_units: Services to stop during capture,
+                       e.g. ["ollama.service", "postgresql.service"]
+
+    Returns:
+        Volume dict with state "snapshotting". Poll for the outcome.
+    """
+    return api_client.snapshot_compute_volume(
+        volume_id, quiesce_units=quiesce_units or [])
+
+
+@mcp.tool()
+def delete_compute_volume(volume_id: str, force: bool = False) -> dict:
+    """Permanently delete a volume and everything stored in it.
+
+    Irreversible: the instance is released AND the stored data is purged from
+    object storage, so billing genuinely stops. Refuses while an instance is
+    live unless force=True, so a running machine's only copy cannot be
+    destroyed by reflex.
+
+    Requires: API key with admin scope.
+
+    Returns:
+        {"id", "state": "deleted"}
+    """
+    return api_client.delete_compute_volume(volume_id, force=force)
+
+
+# ── Container lifecycle ──
+
+@mcp.tool()
+def container_action(slug: str, action: str) -> dict:
+    """Start, stop, or restart a site's container.
+
+    Only for plans with a dedicated container (VPS / split-VPS / dedicated).
+    Shared-hosting sites share a container and cannot restart it. The
+    response reports the observed container state after the action.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        action: "start", "stop", or "restart"
+
+    Returns:
+        {"site", "action", "status": "running|stopped", "observed": true}
+
+    Errors:
+        VALIDATION_ERROR: Shared-hosting plan or unknown action
+    """
+    return api_client.container_action(slug, action)
+
+
+# ── Support tickets ──
+
+@mcp.tool()
+def list_support_tickets(status: str = "") -> list:
+    """List the account's support tickets.
+
+    Requires: API key with read scope.
+
+    Args:
+        status: Optional filter (e.g. "open", "closed")
+
+    Returns:
+        [{"id", "subject", "status", "category", "created_at", ...}, ...]
+    """
+    return api_client.list_support_tickets(status=status or None)
+
+
+@mcp.tool()
+def get_support_ticket(ticket_id: str) -> dict:
+    """Get a support ticket with its full message thread.
+
+    Requires: API key with read scope.
+
+    Args:
+        ticket_id: Ticket UUID from list_support_tickets
+
+    Returns:
+        {"id", "subject", "status", "messages": [...]}
+    """
+    return api_client.get_support_ticket(ticket_id)
+
+
+@mcp.tool()
+def create_support_ticket(subject: str, message: str, category: str = "",
+                          site: str = "") -> dict:
+    """Open a support ticket with the BorealHost team.
+
+    Use this to escalate platform-side problems you cannot fix with the
+    available tools (billing issues, infrastructure faults, API bugs).
+    A human answers every ticket — poll get_support_ticket for updates.
+
+    Requires: API key with write scope.
+
+    Args:
+        subject: Short summary (max 200 chars)
+        message: Full description (max 20000 chars)
+        category: Optional (e.g. "technical", "billing")
+        site: Optional site slug the ticket concerns
+
+    Returns:
+        {"id", "subject", "status", "message": "Ticket created..."}
+    """
+    return api_client.create_support_ticket(
+        subject, message, category=category or None, site=site or None)
+
+
+@mcp.tool()
+def reply_support_ticket(ticket_id: str, message: str) -> dict:
+    """Add a message to an existing support ticket.
+
+    Requires: API key with write scope.
+
+    Args:
+        ticket_id: Ticket UUID
+        message: Reply text
+
+    Returns:
+        {"id", "status", ...}
+    """
+    return api_client.reply_support_ticket(ticket_id, message)
+
+
+# ── Backup management ──
+
+@mcp.tool()
+def get_backup_retention(slug: str) -> dict:
+    """Get the backup retention policy for a VPS site.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"site", "retention": {"keep_daily", "keep_weekly", "keep_monthly"}}
+    """
+    return api_client.get_backup_retention(slug)
+
+
+@mcp.tool()
+def set_backup_retention(slug: str, keep_daily: int = -1, keep_weekly: int = -1,
+                         keep_monthly: int = -1, reset: bool = False) -> dict:
+    """Set the backup retention policy for a VPS site.
+
+    Storage is billed on real stored bytes, so deeper history costs the
+    customer, not the platform. Values are clamped to platform bounds; the
+    response reports what was actually stored. Pass -1 to leave a knob
+    unchanged, or reset=true to restore defaults.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"site", "retention": {...}}
+    """
+    return api_client.set_backup_retention(
+        slug,
+        keep_daily=None if keep_daily < 0 else keep_daily,
+        keep_weekly=None if keep_weekly < 0 else keep_weekly,
+        keep_monthly=None if keep_monthly < 0 else keep_monthly,
+        reset=reset,
+    )
+
+
+@mcp.tool()
+def delete_backup(slug: str, backup_id: str) -> dict:
+    """Permanently delete a single backup (metadata + stored snapshot).
+
+    Irreversible. Requires: API key with admin scope.
+
+    Returns:
+        {"site", "backup_id", "deleted": true}
+    """
+    return api_client.delete_backup(slug, backup_id)
+
+
+# ── Redirects ──
+
+@mcp.tool()
+def list_redirects(slug: str) -> list:
+    """List HTTP redirect rules for a site.
+
+    Requires: API key with read scope.
+
+    Returns:
+        [{"id", "source_path", "target_url", "redirect_type"}, ...]
+    """
+    return api_client.list_redirects(slug)
+
+
+@mcp.tool()
+def add_redirect(slug: str, source_path: str, target_url: str,
+                 redirect_type: int = 301) -> dict:
+    """Add an HTTP redirect rule to a site.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        source_path: Path to redirect, must start with "/" (e.g. "/old-page")
+        target_url: Destination URL
+        redirect_type: 301 (permanent, default) or 302 (temporary)
+
+    Returns:
+        {"id", "source_path", "target_url", "redirect_type"}
+    """
+    return api_client.add_redirect(slug, source_path, target_url,
+                                   redirect_type=redirect_type)
+
+
+@mcp.tool()
+def delete_redirect(slug: str, source_path: str = "", redirect_id: str = "") -> dict:
+    """Delete a redirect rule by source path or id.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"site", "deleted": true}
+    """
+    return api_client.delete_redirect(
+        slug, source_path=source_path or None, redirect_id=redirect_id or None)
+
+
+# ── Force HTTPS ──
+
+@mcp.tool()
+def set_force_https(slug: str, enabled: bool) -> dict:
+    """Enable or disable the HTTP→HTTPS redirect for a site.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"site", "force_https": true|false, "message"}
+    """
+    return api_client.set_force_https(slug, enabled)
+
+
+# ── Database users ──
+
+@mcp.tool()
+def list_db_users(slug: str, engine: str = "mysql") -> dict:
+    """List database users for a site.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"engine", "users": [{"user", "host", ...}, ...]}
+    """
+    return api_client.list_db_users(slug, engine=engine)
+
+
+@mcp.tool()
+def manage_db_user(slug: str, action: str, engine: str = "mysql", user: str = "",
+                   password: str = "", database: str = "", privileges: str = "",
+                   host: str = "") -> dict:
+    """Manage a database user on a site.
+
+    Actions: "create" (user+password), "drop" (user),
+    "set_password" (user+password), "grants" (list a user's grants),
+    "grant" / "revoke" (user+database, optional privileges e.g. "ALL"
+    or "SELECT,INSERT").
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"engine", "action", "result": {...}}
+    """
+    return api_client.manage_db_user(
+        slug, action, engine=engine,
+        user=user or None, password=password or None, database=database or None,
+        privileges=privileges or None, host=host or None)
+
+
+# ── Domain transfer-out & wildcard ──
+
+@mcp.tool()
+def transfer_out_domain(domain_name: str) -> dict:
+    """Prepare a domain to transfer to another registrar.
+
+    Unlocks the domain and emails the EPP/auth code to the registrant
+    contact on file (BorealHost never sees the code). The domain keeps
+    working here until the transfer completes.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"domain", "unlocked": true, "auth_code_emailed": true, "message"}
+    """
+    return api_client.transfer_out_domain(domain_name)
+
+
+@mcp.tool()
+def enable_wildcard(domain_name: str) -> dict:
+    """Route *.domain (every subdomain) to the domain's linked site.
+
+    Creates a wildcard DNS record and issues a wildcard certificate via
+    ACME DNS-01. SLOW — DNS propagation is part of the challenge, expect
+    2-5 minutes. Requires the domain to be linked to a site and its DNS
+    hosted by BorealHost.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"domain", "wildcard", "site", "ssl_active", "not_after"}
+    """
+    return api_client.enable_wildcard(domain_name)
+
+
+# ── Custom SSL ──
+
+@mcp.tool()
+def upload_ssl_cert(slug: str, domain: str, fullchain_pem: str,
+                    privkey_pem: str) -> dict:
+    """Install your own SSL certificate for a site's domain.
+
+    The certificate must be a PEM fullchain (leaf + intermediates) and the
+    key unencrypted PEM. Validated (parse, key match, domain coverage,
+    expiry) before nginx is touched; nginx config is tested before reload.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"site", "domain", "server_names", "installed": true,
+         "ssl_active": true, "not_after"}
+    """
+    return api_client.upload_ssl_cert(slug, domain, fullchain_pem, privkey_pem)
+
+
+# ── Business email ──
+
+@mcp.tool()
+def get_email_status(slug: str) -> dict:
+    """Email addon status and mailboxes for a site.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"configured": bool, "domain", "mailboxes", "mailbox_list": [...]}
+    """
+    return api_client.get_email_status(slug)
+
+
+@mcp.tool()
+def setup_email(slug: str, domain: str) -> dict:
+    """Enable business email (hosted mailboxes + webmail) on a domain.
+
+    Creates the hosted-email domain, sets up outbound authentication
+    (DKIM/SPF), and auto-configures MX/SPF DNS when the zone is hosted by
+    BorealHost. Mailboxes are billed per-mailbox on the site subscription.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"configured": true, "domain", "dns_auto_configured", "message"}
+    """
+    return api_client.setup_email(slug, domain)
+
+
+@mcp.tool()
+def create_mailbox(slug: str, local_part: str, display_name: str = "",
+                   password: str = "") -> dict:
+    """Create a mailbox on the site's email domain.
+
+    Password is generated when omitted and returned ONCE — store it.
+    Each mailbox adds to the subscription's email billing.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        local_part: Part before the @ (e.g. "info")
+        display_name: Optional display name
+        password: Optional password (generated if empty)
+
+    Returns:
+        {"email", "password", "message"}
+    """
+    return api_client.create_mailbox(slug, local_part,
+                                     display_name=display_name or None,
+                                     password=password or None)
+
+
+@mcp.tool()
+def delete_mailbox(slug: str, email: str) -> dict:
+    """Delete a mailbox (its mail is destroyed).
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"email", "deleted": true}
+    """
+    return api_client.delete_mailbox(slug, email)
+
+
+@mcp.tool()
+def reset_mailbox_password(slug: str, email: str, new_password: str = "") -> dict:
+    """Reset a mailbox password (generated when omitted, returned ONCE).
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"email", "password", "message"}
+    """
+    return api_client.reset_mailbox_password(slug, email,
+                                             new_password=new_password or None)
+
+
+@mcp.tool()
+def get_webmail_url(slug: str, email: str) -> dict:
+    """One-time webmail single-sign-on URL for a mailbox.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"email", "url"}
+    """
+    return api_client.get_webmail_url(slug, email)
+
+
+# ── Webhooks ──
+
+@mcp.tool()
+def list_webhooks() -> list:
+    """List webhook endpoints registered on the account.
+
+    Requires: API key with read scope.
+
+    Returns:
+        [{"id", "url", "events", "is_active", "last_status",
+          "failure_count"}, ...]
+    """
+    return api_client.list_webhooks()
+
+
+@mcp.tool()
+def create_webhook(url: str, events: list = None) -> dict:
+    """Register a webhook endpoint for platform events.
+
+    Events (backup failures, security notices, hosting incidents, billing)
+    are POSTed as JSON, signed with X-BH-Signature (HMAC-SHA256 of the raw
+    body). The signing secret is returned ONCE. Categories: billing,
+    security, hosting, decommission, general — empty list means all.
+    Endpoints auto-disable after 20 consecutive failures.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"id", "url", "events", "secret", "message"}
+    """
+    return api_client.create_webhook(url, events=events)
+
+
+@mcp.tool()
+def delete_webhook(endpoint_id: str) -> dict:
+    """Remove a webhook endpoint.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"id", "deleted": true}
+    """
+    return api_client.delete_webhook(endpoint_id)
+
+
+@mcp.tool()
+def test_webhook(endpoint_id: str) -> dict:
+    """Send a test event to a webhook endpoint (async).
+
+    Poll list_webhooks afterwards for last_status.
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"id", "message"}
+    """
+    return api_client.test_webhook(endpoint_id)
+
+
+# ── SMTP relay ──
+
+@mcp.tool()
+def get_smtp_relay(slug: str) -> dict:
+    """List SMTP relay credentials for a site, with domain-auth status.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"relays": [{"relay_id", "domain", "status",
+                     "domain_authenticated"}, ...]}
+    """
+    return api_client.get_smtp_relay(slug)
+
+
+@mcp.tool()
+def enable_smtp_relay(slug: str, domain: str) -> dict:
+    """Enable an SMTP relay for a site's outbound transactional mail.
+
+    Provisions a mail-send-only credential on the platform relay and
+    configures SPF/DKIM DNS when the domain zone is hosted here. The SMTP
+    password is returned ONCE. Use TLS on port 587, username "apikey".
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"relay_id", "domain", "smtp_host", "smtp_ports", "smtp_username",
+         "smtp_password", "dns_auto_configured", "message"}
+    """
+    return api_client.enable_smtp_relay(slug, domain)
+
+
+@mcp.tool()
+def revoke_smtp_relay(slug: str, relay_id: str) -> dict:
+    """Revoke an SMTP relay credential (immediate at the relay).
+
+    Requires: API key with write scope.
+
+    Returns:
+        {"relay_id", "revoked": true}
+    """
+    return api_client.revoke_smtp_relay(slug, relay_id)
 
 
 # ── Resources & Prompts (imported from submodules) ──

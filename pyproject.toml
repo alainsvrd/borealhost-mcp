@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "borealhost-mcp"
-version = "0.1.4"
+version = "0.3.0"
 description = "BorealHost.ai MCP server — agent-native web hosting tools"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "mcp[cli]>=1.2.0",
-    "borealhost-sdk>=0.1.0",
+    "borealhost-sdk>=0.4.0",
 ]
 
 [project.scripts]

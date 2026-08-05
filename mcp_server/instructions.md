@@ -9,7 +9,7 @@ You are connected to BorealHost.ai, an agent-native web hosting platform based i
 3. **Set buyer info** — call `update_checkout(checkout_id, requested_slug="my-site")` to pick a site name
 4. **Pay** — call `complete_checkout(checkout_id)` to process payment
 5. **Poll provisioning** — call `get_checkout_status(checkout_id)` until status is `completed`
-6. **Manage your site** — use `get_site_status`, `manage_dns`, `deploy`, file tools, etc.
+6. **Manage your site** — use `get_site_status`, `manage_dns`, file tools, etc.
 
 ## Authentication
 
@@ -108,6 +108,6 @@ Read these MCP resources for detailed reference data:
 
 Use these MCP prompts for guided workflows:
 - `purchase_hosting` — Step-by-step hosting purchase flow
-- `setup_site` — Post-purchase site configuration (DNS, deploy, modules)
+- `setup_site` — Post-purchase site configuration (DNS, modules)
 - `manage_dns` — Common DNS operations guide
 - `register_domain` — Domain registration with WHOIS field checklist

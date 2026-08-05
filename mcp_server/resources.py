@@ -77,7 +77,7 @@ def register(mcp):
                 "level": 1,
                 "description": "Modify resources — includes all read permissions",
                 "tools": [
-                    "register", "manage_dns", "deploy", "create_snapshot",
+                    "register", "manage_dns", "create_snapshot",
                     "update_account", "rotate_key", "add_ssh_key",
                     "write_file", "upload_file", "delete_file",
                     "register_domain", "toggle_module",

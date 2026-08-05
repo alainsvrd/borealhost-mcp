@@ -1,0 +1,317 @@
+"""Canonical SDK-method ↔ MCP-tool name mapping — single source of truth.
+
+MCP tool names are tuned for LLM clarity (e.g. ``cloudflare_proxy_status``),
+while SDK method names match the internal API (``cf_proxy_status``). This
+module keeps both sides in lockstep.
+
+When the ``borealhost_sdk`` package grows a new ``Client.foo`` method, it MUST
+either be added to ``SDK_TO_MCP`` (exposed as a MCP tool) or to ``NOT_IN_MCP``
+(intentionally hidden). ``validate()`` is called at server import time —
+drift crashes the process fast instead of silently shipping a regression.
+
+See ``/root/.claude/projects/-/memory/feedback_api_surface_sync.md`` for the
+full cross-surface protocol.
+"""
+
+from borealhost_sdk import Client
+
+
+# ── The canonical map: SDK method name → MCP tool name ────────────────────
+#
+# Entries where key == value are identity mappings (tool name matches SDK
+# method name). Entries where they differ are intentional renames for LLM
+# consumability. Changing any entry is a user-visible MCP-API change and
+# requires a semver bump + changelog note.
+
+SDK_TO_MCP: dict[str, str] = {
+    # Auth / identity
+    "register":                "register",
+    "whoami":                  "whoami",
+    "request_api_key":         "request_api_key",
+    "claim_api_key":           "claim_api_key",
+
+    # Plans & checkout
+    "list_plans":              "list_plans",
+    "create_checkout":         "create_checkout",
+    "update_checkout":         "update_checkout",
+    "complete_checkout":       "complete_checkout",
+    "get_checkout":            "get_checkout_status",    # rename: clarity
+
+    # Sites — lifecycle
+    "get_site":                "get_site_status",         # rename: clarity
+    "scale":                   "scale",
+    "decommission":            "decommission",
+    "get_metrics":             "get_metrics",
+
+    # Snapshots
+    "list_snapshots":          "list_snapshots",
+    "create_snapshot":         "create_snapshot",
+    "create_b2_snapshot":      "create_b2_snapshot",
+    "delete_snapshot":         "delete_snapshot",
+    "rollback_snapshot":       "rollback_snapshot",
+    "get_snapshot_usage":      "get_snapshot_usage",
+    "schedule_snapshot":       "schedule_snapshot",
+    "cancel_scheduled_snapshot": "cancel_scheduled_snapshot",
+
+    # Backups
+    "list_backups":            "list_backups",
+    "create_backup":           "create_backup",
+    "restore_backup":          "restore_backup",
+    "get_backup_retention":    "get_backup_retention",
+    "set_backup_retention":    "set_backup_retention",
+    "delete_backup":           "delete_backup",
+
+    # Container lifecycle
+    "container_action":        "container_action",
+
+    # Support tickets
+    "list_support_tickets":    "list_support_tickets",
+    "get_support_ticket":      "get_support_ticket",
+    "create_support_ticket":   "create_support_ticket",
+    "reply_support_ticket":    "reply_support_ticket",
+
+    # Redirects & HTTPS
+    "list_redirects":          "list_redirects",
+    "add_redirect":            "add_redirect",
+    "delete_redirect":         "delete_redirect",
+    "set_force_https":         "set_force_https",
+
+    # Database users
+    "list_db_users":           "list_db_users",
+    "manage_db_user":          "manage_db_user",
+
+    # Account & keys
+    "update_account":          "update_account",
+    "delete_account":          "delete_account",
+    "list_subscriptions":      "list_subscriptions",
+    "get_billing_portal":      "get_billing_portal",
+    "rotate_key":              "rotate_key",
+    "create_api_key":          "create_api_key",
+    "list_api_keys":           "list_api_keys",
+    "revoke_api_key":          "revoke_api_key",
+
+    # Files
+    "list_files":              "list_files",
+    "read_file":               "read_file",
+    "write_file":              "write_file",
+    "upload_file":             "upload_file",
+    "mkdir":                   "create_directory",        # rename: clarity
+    "delete_file":             "delete_file",
+
+    # Apps
+    "list_apps":               "list_apps",
+    "install_app":             "install_app",
+    "get_app":                 "get_app_status",          # rename: clarity
+
+    # Logs & modules
+    "get_logs":                "get_logs",
+    "list_modules":            "list_modules",
+    "toggle_module":           "toggle_module",
+
+    # Domains
+    "list_domains":            "list_domains",
+    "search_domain":           "search_domain",
+    "register_domain":         "register_domain",
+    "get_domain_detail":       "domain_detail",           # rename
+    "list_domain_dns":         "list_domain_dns",
+    "add_domain_dns":          "add_domain_dns",
+    "delete_domain_dns":       "delete_domain_dns",
+    "list_subdomains":         "list_subdomains",
+    "add_subdomain":           "add_subdomain",
+    "delete_subdomain":        "delete_subdomain",
+    "link_domain":             "link_domain",
+    "set_domain_usage":        "set_domain_usage",
+    "domain_settings":         "domain_settings",
+    "transfer_out_domain":     "transfer_out_domain",
+    "enable_wildcard":         "enable_wildcard",
+
+    # Custom SSL
+    "upload_ssl_cert":         "upload_ssl_cert",
+
+    # Business email
+    "get_email_status":        "get_email_status",
+    "setup_email":             "setup_email",
+    "create_mailbox":          "create_mailbox",
+    "delete_mailbox":          "delete_mailbox",
+    "reset_mailbox_password":  "reset_mailbox_password",
+    "get_webmail_url":         "get_webmail_url",
+
+    # Webhooks
+    "list_webhooks":           "list_webhooks",
+    "create_webhook":          "create_webhook",
+    "delete_webhook":          "delete_webhook",
+    "test_webhook":            "test_webhook",
+
+    # SMTP relay
+    "get_smtp_relay":          "get_smtp_relay",
+    "enable_smtp_relay":       "enable_smtp_relay",
+    "revoke_smtp_relay":       "revoke_smtp_relay",
+
+    # Site DNS
+    "manage_dns":              "manage_dns",
+
+    # SSH
+    "get_ssh_info":            "get_ssh_info",
+    "add_ssh_key":             "add_ssh_key",
+
+    # WordPress
+    "list_plugins":            "list_plugins",
+    "list_themes":             "list_themes",
+    "manage_plugin":           "manage_plugin",
+    "manage_theme":            "manage_theme",
+    "wp_check_updates":        "wp_check_updates",
+    "wp_update_all":           "wp_update_all",
+
+    # Cron
+    "list_cron":               "list_cron",
+    "add_cron":                "add_cron",
+    "delete_cron":             "delete_cron",
+
+    # SSL
+    "get_ssl_info":            "ssl_info",                # rename
+    "renew_ssl":               "ssl_renew",               # rename: verb→noun
+
+    # PHP
+    "list_php_versions":       "list_php_versions",
+    "switch_php":              "switch_php",
+
+    # Cache
+    "get_cache_status":        "cache_status",            # rename
+    "flush_cache":             "cache_flush",             # rename
+    "toggle_cache":            "cache_toggle",            # rename
+
+    # Database
+    "wpdb_info":               "get_database_info",       # rename: clarity
+    "wpdb_optimize":           "optimize_database",       # rename
+    "wpdb_search_replace":     "database_search_replace", # rename
+    "list_databases":          "list_databases",
+    "list_tables":             "list_tables",
+    "execute_query":           "execute_query",
+
+    # System & security
+    "get_stack_info":          "get_stack_info",
+    "get_resource_snapshot":   "get_resource_snapshot",
+    "malware_scan":            "run_malware_scan",        # rename
+
+    # FTP
+    "list_ftp_accounts":       "list_ftp_accounts",
+    "create_ftp_account":      "create_ftp_account",
+    "remove_ftp_account":      "remove_ftp_account",
+
+    # Alerts
+    "list_alert_rules":        "list_alert_rules",
+    "create_alert_rule":       "create_alert_rule",
+    "delete_alert_rule":       "delete_alert_rule",
+
+    # Cloudflare (all renamed: cf_* → cloudflare_*)
+    "cf_proxy_status":         "cloudflare_proxy_status",
+    "cf_set_proxy":            "cloudflare_set_proxy",
+    "cf_cache_purge":          "cloudflare_purge_cache",
+
+    # Firewall
+    "list_firewall_rules":     "list_firewall_rules",
+    "add_firewall_rule":       "add_firewall_rule",
+    "remove_firewall_rule":    "remove_firewall_rule",
+
+    # On-demand compute (LeaseWeb Public Cloud, hourly, ca-central-1)
+    "list_compute_types":      "list_compute_types",
+    "list_compute_images":     "list_compute_images",
+    "launch_compute_instance": "launch_compute_instance",
+    "list_compute_instances":  "list_compute_instances",
+    "get_compute_instance":    "get_compute_instance",
+    "start_compute_instance":  "start_compute_instance",
+    "stop_compute_instance":   "stop_compute_instance",
+    "reboot_compute_instance": "reboot_compute_instance",
+    "terminate_compute_instance": "terminate_compute_instance",
+
+    # Compute volumes — persistent machines that outlive their instance and can
+    # be re-attached to a different instance type. detach/snapshot are queued,
+    # not synchronous: callers poll get_compute_volume for the outcome.
+    "list_compute_volumes":    "list_compute_volumes",
+    "get_compute_volume":      "get_compute_volume",
+    "create_compute_volume":   "create_compute_volume",
+    "adopt_compute_instance":  "adopt_compute_instance",
+    "detach_compute_volume":   "detach_compute_volume",
+    "attach_compute_volume":   "attach_compute_volume",
+    "snapshot_compute_volume": "snapshot_compute_volume",
+    "delete_compute_volume":   "delete_compute_volume",
+}
+
+
+# ── Deliberately NOT exposed as MCP tools ────────────────────────────────
+#
+# If you add an SDK method that should stay out of MCP, add it here with a
+# one-line reason. Otherwise validate() will fail.
+
+NOT_IN_MCP: dict[str, str] = {
+    "download_backup":   "streams a binary archive to a local file; meaningless over MCP — use the CLI (bh backups download)",
+    "create_site":       "auto-triggered by complete_checkout; exposing it would let agents create sites without payment",
+    "get_plan":          "subsumed by list_plans which returns full detail",
+    "list_sites":        "not a priority; agents can call whoami for account overview",
+    "cf_analytics":      "low-signal for agents; revisit if requested",
+    "ftp_set_password":  "password-handling surface; confirm with user before exposing",
+}
+
+
+# ── MCP tools that do NOT call a Client method (session helpers) ─────────
+#
+# The `set_api_key` tool mutates session state via api_client.set_session_key,
+# not a Client instance method. Listed explicitly so validate() doesn't flag
+# it as an orphan.
+
+MCP_TOOLS_WITHOUT_SDK_TARGET: set[str] = {
+    "set_api_key",
+}
+
+
+# ── Ignored client attributes (helpers, not API methods) ─────────────────
+
+_CLIENT_NON_API = {"set_api_key", "get_api_key"}
+
+
+def validate() -> None:
+    """Raise AssertionError if SDK_TO_MCP / NOT_IN_MCP / Client drift.
+
+    Called once at module-import time from server.py. Drift surfaces at
+    service start (systemctl start borealhost-mcp fails) instead of slipping
+    into a silent release.
+    """
+    sdk_methods = {m for m in dir(Client)
+                   if not m.startswith("_")
+                   and callable(getattr(Client, m))
+                   and m not in _CLIENT_NON_API}
+
+    mapped = set(SDK_TO_MCP.keys())
+    excluded = set(NOT_IN_MCP.keys())
+
+    # 1. Every SDK method must be either mapped or excluded
+    orphan_sdk = sdk_methods - mapped - excluded
+    assert not orphan_sdk, (
+        f"SDK methods not in SDK_TO_MCP or NOT_IN_MCP: {sorted(orphan_sdk)}. "
+        f"Add to mcp/mcp_server/naming.py."
+    )
+
+    # 2. No SDK method can be in BOTH
+    double = mapped & excluded
+    assert not double, f"SDK methods in both SDK_TO_MCP and NOT_IN_MCP: {sorted(double)}"
+
+    # 3. NOT_IN_MCP entries must reference real SDK methods
+    fake_excluded = excluded - sdk_methods
+    assert not fake_excluded, (
+        f"NOT_IN_MCP entries that don't exist on Client: {sorted(fake_excluded)}"
+    )
+
+    # 4. SDK_TO_MCP keys must reference real SDK methods
+    fake_mapped = mapped - sdk_methods
+    assert not fake_mapped, (
+        f"SDK_TO_MCP keys that don't exist on Client: {sorted(fake_mapped)}"
+    )
+
+    # 5. MCP tool names must be unique
+    tool_names = list(SDK_TO_MCP.values())
+    dupes = {t for t in tool_names if tool_names.count(t) > 1}
+    assert not dupes, f"Duplicate MCP tool names in SDK_TO_MCP: {sorted(dupes)}"
+
+
+# Validate at import time — fail fast, fail loud.
+validate()

@@ -59,7 +59,7 @@ Follow these steps exactly:
 
     @mcp.prompt(
         name="setup_site",
-        description="Post-purchase site setup guide: configure DNS, deploy, enable AI modules",
+        description="Post-purchase site setup guide: configure DNS, enable AI modules",
     )
     def setup_site(slug: str) -> list[prompt_base.Message]:
         return [prompt_base.Message(
@@ -225,7 +225,7 @@ Follow these steps exactly:
 
 4. **Verify**: Call `whoami()` to confirm the key is working.
 
-After this, all authenticated tools (get_site_status, manage_dns, deploy, etc.)
+After this, all authenticated tools (get_site_status, manage_dns, etc.)
 will work automatically for the rest of this session.
 """,
             ),
