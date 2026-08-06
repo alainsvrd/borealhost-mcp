@@ -1,5 +1,7 @@
 # BorealHost MCP Server
 
+[![MCP Queen operational grade](https://mcpqueen.com/badge/ai.borealhost/mcp.svg)](https://mcpqueen.com/s/ai.borealhost/mcp)
+
 <!-- mcp-name: ai.borealhost/mcp -->
 
 Agent-native web hosting tools for the [Model Context Protocol](https://modelcontextprotocol.io).
