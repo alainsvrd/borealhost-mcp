@@ -4,12 +4,21 @@ build-backend = "hatchling.build"
 
 [project]
 name = "borealhost-mcp"
-version = "0.4.0"
+version = "0.4.1"
 description = "BorealHost.ai MCP server — agent-native web hosting tools"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "mcp[cli]>=1.2.0",
+    # ⚠ UPPER BOUND, and it is load-bearing. `mcp` 2.x renamed FastMCP to MCPServer and
+    # changed the surrounding APIs; mcp_server/server.py imports `mcp.server.fastmcp`.
+    # With an open floor, a fresh `pip install borealhost-mcp` resolved to mcp 2.1.1 and
+    # the server could not start at all — measured on the published 0.4.0 wheel, which
+    # installed cleanly and then raised ModuleNotFoundError on import.
+    #
+    # A dependency floor without a ceiling is a promise that every future version of
+    # somebody else's package will keep your code working. Lift this deliberately, when
+    # the v2 migration is done, not by deleting the bound.
+    "mcp[cli]>=1.2.0,<2",
     "borealhost-sdk>=0.5.1",
 ]
 
