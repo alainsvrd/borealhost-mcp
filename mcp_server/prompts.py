@@ -30,7 +30,9 @@ Follow these steps exactly:
 
 2. **Create checkout**: Call `create_checkout(sku={sku_hint})`.
    - SKU format: `bh_{{plan_slug}}_{{monthly|annual}}`
-   - Save the `checkout_id` and `checkout_secret` from the response.
+   - Save the `checkout_id` and `checkout_secret` from the response. The secret
+     is returned once and every later step needs it; this MCP session keeps it
+     in memory, but it is gone if the server restarts.
 
 3. **Set site slug**: Call `update_checkout(checkout_id, requested_slug="...")`.
    - Ask me what I want my site to be called.
@@ -39,13 +41,17 @@ Follow these steps exactly:
    - Optionally set buyer_email if I want account notifications.
 
 4. **Complete payment**: Call `complete_checkout(checkout_id)`.
-   - Default: "stripe_checkout" returns a Stripe payment URL — show it to me.
+   - Default: "stripe_checkout" returns `payment_url` — show me THAT one, not
+     `stripe_checkout_url`. After paying I land on a confirmation page.
    - Alternative: "stripe_payment_method" for direct card charge.
+   - Paying provisions the site. There is no further call to create it, and
+     `create_site` is not one — it creates nothing.
 
 5. **Poll for completion**: Call `get_checkout_status(checkout_id)` repeatedly.
    - Poll every 5 seconds for the first minute, then every 15 seconds.
    - Stop after 10 minutes.
    - When status is "completed", the response includes an API key.
+   - `site` may be null for a few seconds while provisioning runs — keep polling.
 
 6. **CRITICAL — Save the API key**: The `api_key` field appears ONCE in the poll response.
    - Tell me the key immediately so I can store it.

@@ -202,6 +202,12 @@ def create_checkout(sku: str) -> dict:
     No authentication needed. After creating, call update_checkout to set
     buyer info, then complete_checkout to pay.
 
+    The response carries a `checkout_secret`, returned ONCE, that every later
+    step of this checkout requires. It is held in memory for this MCP session
+    and sent automatically — but it is gone if the server restarts. If a session
+    key is set, the checkout is owned by that account and the API key authorizes
+    the later steps on its own, which is the durable path.
+
     Args:
         sku: Plan SKU in format bh_{plan_slug}_{monthly|annual}.
              Examples: "bh_site_starter_monthly", "bh_site_pro_annual",
@@ -262,9 +268,11 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
       The raw Stripe URL has a required `#fragment` that chat UIs routinely
       strip when rendering markdown links, which causes Stripe to show
       "page not found". `payment_url` is a short BorealHost redirect that
-      preserves the fragment via HTTP 302. Then poll get_checkout_status()
-      until status becomes "completed". The API key appears in the first
-      poll after payment (shown once, then cleared).
+      preserves the fragment via HTTP 302. After paying, the human lands on a
+      confirmation page (`confirmation_url`) — not on raw JSON. Then poll
+      get_checkout_status() until status becomes "completed". The API key
+      appears in the first poll after payment (shown once, then cleared).
+      Payment provisions the site; nothing else has to be called to create it.
     - "stripe_payment_method": Charges a Stripe PaymentMethod directly.
       Requires payment_method_id. On success, returns the API key immediately.
 
@@ -277,6 +285,7 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
     Returns (stripe_checkout):
         {"id": "uuid", "status": "awaiting_payment",
          "payment_url": "https://borealhost.ai/pay/<id>/?s=<secret>",
+         "confirmation_url": "https://borealhost.ai/pay/<id>/confirmation/?s=...",
          "stripe_checkout_url": "https://checkout.stripe.com/c/pay/...",
          "message": "Present payment_url to the human..."}
 
@@ -325,16 +334,65 @@ def get_checkout_status(checkout_id: str) -> dict:
     Returns (when completed):
         {"id": "uuid", "status": "completed", "api_key": "bh_...",
          "api_key_message": "Store this API key securely...",
-         "subscription_id": "uuid", "completed_at": "iso8601"}
+         "api_key_pending": false,
+         "subscription_id": "uuid", "subscription_status": "active",
+         "site": {"slug": "my-site", "status": "active",
+                  "url": "https://my-site.borealhost.ai"},
+         "completed_at": "iso8601"}
+
+    Immediately after payment `site` may be null with a `provisioning_message`
+    — the site is being built. Poll again in a few seconds.
 
     Note: The api_key field appears ONCE in the first poll after completion,
-    then is permanently cleared. Store it immediately.
+    then is permanently cleared. `api_key_pending` tells you whether it is still
+    waiting to be collected. Store it immediately.
     """
     result = api_client.get_checkout(checkout_id)
     # Auto-activate key if checkout completed and key is present
     if result and result.get('api_key'):
         api_client.set_session_key(result['api_key'])
     return result
+
+
+@mcp.tool()
+def list_checkouts(status: str = "") -> dict:
+    """List checkouts belonging to the authenticated account.
+
+    Requires: API key. Only checkouts with a recorded owner appear — every
+    checkout created while authenticated, plus every checkout that reached
+    payment. An anonymous checkout whose one-shot secret was lost cannot be
+    listed; create checkouts authenticated to keep them addressable.
+
+    Args:
+        status: Optional filter — "not_ready", "ready", "awaiting_payment",
+                "completed", "canceled", "failed".
+
+    Returns:
+        {"checkouts": [{...same shape as get_checkout_status...}], "note": "..."}
+    """
+    return api_client.list_checkouts(status or None)
+
+
+@mcp.tool()
+def cancel_checkout(checkout_id: str) -> dict:
+    """Abandon an unpaid checkout and expire its Stripe payment link.
+
+    Use this to clean up abandoned attempts rather than leaving them to sit.
+    A completed checkout is never cancelled here — that would be a refund, and
+    it is refused.
+
+    Args:
+        checkout_id: Checkout session ID
+
+    Returns:
+        The checkout, with status "canceled".
+
+    Errors:
+        VALIDATION_ERROR: Checkout was already paid — cancel the subscription
+                          from the panel instead
+        FORBIDDEN: Missing checkout_secret and no owning API key
+    """
+    return api_client.cancel_checkout(checkout_id)
 
 
 # ── Site Management ──
@@ -2021,11 +2079,38 @@ def add_subdomain(domain_name: str, subdomain: str) -> dict:
 
 
 @mcp.tool()
+def delete_subdomain(domain_name: str, subdomain: str) -> dict:
+    """Remove a subdomain: its DNS record, nginx vhost and certificate.
+
+    The inverse of add_subdomain. Removes the DNS record AND the server-side
+    vhost and cert, so the name stops resolving and stops being served. Nothing
+    else on the domain is touched.
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Registrable domain linked to a site (e.g. "example.com")
+        subdomain: Subdomain label only, no dots (e.g. "blog")
+
+    Returns:
+        {"fqdn": "blog.example.com", "domain": "example.com",
+         "removed": ["dns", "vhost", "cert"], "message": "..."}
+
+    Errors:
+        NOT_FOUND: Domain or subdomain not found
+        VALIDATION_ERROR: Domain not linked to a site, or invalid label
+    """
+    return api_client.delete_subdomain(domain_name, subdomain)
+
+
+@mcp.tool()
 def link_domain(domain_name: str, site_slug: str) -> dict:
     """Link a domain to a hosted site.
 
     Attaches the domain to the specified site and triggers automatic
     DNS configuration and SSL provisioning.
+
+    WARNING: Regenerates this site's nginx vhost on the host from scratch. Any config applied to that vhost by hand is lost, silently — the site keeps serving and only the hand-added behaviour disappears. Config set via the nginx-snippet endpoint is NOT affected: it lives in a separate file the regenerated vhost re-includes, which is what that endpoint is for.
 
     Requires: API key with write scope.
 
@@ -2042,6 +2127,87 @@ def link_domain(domain_name: str, site_slug: str) -> dict:
         VALIDATION_ERROR: Domain already linked to another site
     """
     return api_client.link_domain(domain_name, site_slug)
+
+
+@mcp.tool()
+def get_site_nginx_snippet(domain_name: str) -> dict:
+    """Read the custom nginx config for a domain on the BorealHost host proxy.
+
+    Your site sits behind a BorealHost reverse proxy that terminates TLS and
+    forwards to your container. This returns the custom nginx block applied to
+    that proxy for this domain (empty if you have not set one).
+
+    Requires: API key with read scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+
+    Returns:
+        {"domain": "example.com", "content": "location ...", "exists": true}
+
+    Errors:
+        NOT_FOUND: Domain not found
+        VALIDATION_ERROR: Domain is not linked to a site
+    """
+    return api_client.get_domain_nginx_snippet(domain_name)
+
+
+@mcp.tool()
+def set_site_nginx_snippet(domain_name: str, content: str) -> dict:
+    """Set custom nginx config on the BorealHost host proxy — WebSocket, timeouts, headers.
+
+    Use this when configuring your container's own nginx is not enough because
+    something in front of it is interfering. The host proxy sits between the
+    internet and your container, and by default its catch-all `location /` does
+    not do anything special per-site.
+
+    WEBSOCKETS: if your WebSocket endpoint returns 400 through your domain but
+    upgrades correctly (101) when tested inside your container, the Upgrade
+    header is being dropped in front of you. Add a location block that relays it:
+
+        location ^~ /your/ws/path/ {
+            proxy_pass <your site's existing upstream>;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_read_timeout 3600;
+            proxy_send_timeout 3600;
+            error_page 502 503 504 =502;
+        }
+
+    When testing with curl, force HTTP/1.1 (curl --http1.1). A WebSocket handshake uses the Upgrade header, which is invalid in HTTP/2 —
+    curl negotiates h2 with a CDN by default and the edge answers 400, which looks exactly like the bug you are trying to fix.
+
+    This config lives OUTSIDE the generated vhost, so it survives domain
+    re-linking, autoconfig, plan changes and reprovisioning. Sending "" clears it.
+
+    Bounds — the file is parsed by a root process on a machine shared with
+    BorealHost infrastructure, so only per-site proxy directives are accepted:
+    location, proxy_pass, proxy_set_header, proxy_http_version, proxy_*_timeout,
+    proxy_buffering, client_max_body_size, add_header, error_page, expires, gzip.
+    `root`, `alias`, `include`, `access_log`, `error_log`, `server` and `upstream`
+    are refused, and proxy_pass must target your own site's existing upstream.
+    A rejection names the directive and why.
+
+    The config is validated with `nginx -t` before it is applied and rolled back
+    automatically if it does not pass, so a mistake cannot take your site down.
+
+    Requires: API key with write scope.
+
+    Args:
+        domain_name: Full domain name (e.g. "example.com")
+        content: nginx config, or "" to clear it
+
+    Returns:
+        {"domain": "example.com", "bytes": 214, "replaced": false}
+
+    Errors:
+        NOT_FOUND: Domain not found
+        VALIDATION_ERROR: Domain not linked to a site, a directive is not
+            permitted, proxy_pass targets something other than your own
+            upstream, or nginx rejected the config (the message says which)
+    """
+    return api_client.set_domain_nginx_snippet(domain_name, content)
 
 
 @mcp.tool()

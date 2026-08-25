@@ -7,9 +7,12 @@ You are connected to BorealHost.ai, an agent-native web hosting platform based i
 1. **Discover plans** — call `list_plans()` to see available hosting plans with pricing and resources
 2. **Create checkout** — call `create_checkout(sku)` with a SKU like `bh_site_starter_monthly`
 3. **Set buyer info** — call `update_checkout(checkout_id, requested_slug="my-site")` to pick a site name
-4. **Pay** — call `complete_checkout(checkout_id)` to process payment
+4. **Pay** — call `complete_checkout(checkout_id)` and show the human `payment_url`
 5. **Poll provisioning** — call `get_checkout_status(checkout_id)` until status is `completed`
 6. **Manage your site** — use `get_site_status`, `manage_dns`, file tools, etc.
+
+Paying is what provisions the site. There is no step between 4 and 5, and
+`create_site` is not one — it reports, it does not create.
 
 ## Authentication
 
@@ -44,7 +47,7 @@ Call `list_plans()` to discover all current plan slugs.
 
 Two options in `complete_checkout()`:
 
-1. **`stripe_checkout`** (default) — Returns a Stripe-hosted payment URL. Present this URL to the human user. Then poll `get_checkout_status()` until status becomes `completed`. The API key is included in the first poll response after completion (shown once, then cleared).
+1. **`stripe_checkout`** (default) — Returns `payment_url`, a short BorealHost redirect. Present **that** to the human, not `stripe_checkout_url`: chat UIs strip the `#fragment` the raw Stripe URL needs. After paying they land on a confirmation page showing the order. Then poll `get_checkout_status()` until status becomes `completed`. The API key is included in the first poll response after completion (shown once, then cleared — `api_key_pending` says whether it is still waiting).
 
 2. **`stripe_payment_method`** — Charges a Stripe PaymentMethod directly. Requires `payment_method_id` parameter. On success, the response includes the API key immediately. No polling needed.
 
@@ -56,6 +59,13 @@ When waiting for checkout completion or provisioning:
 - **Timeout:** Stop after **10 minutes** — if still not completed, something went wrong
 
 Terminal checkout statuses: `completed`, `canceled`, `failed`
+
+Immediately after `completed`, `site` may still be `null` — provisioning runs a
+few seconds behind payment. Keep polling until `site.status` is `active`.
+
+Abandoned attempts are yours to clean up: `list_checkouts()` shows your
+account's checkouts, `cancel_checkout(id)` retires an unpaid one and expires its
+payment link.
 
 ## Error Handling
 

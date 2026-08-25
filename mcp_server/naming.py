@@ -36,6 +36,8 @@ SDK_TO_MCP: dict[str, str] = {
     "update_checkout":         "update_checkout",
     "complete_checkout":       "complete_checkout",
     "get_checkout":            "get_checkout_status",    # rename: clarity
+    "list_checkouts":          "list_checkouts",
+    "cancel_checkout":         "cancel_checkout",
 
     # Sites — lifecycle
     "get_site":                "get_site_status",         # rename: clarity
@@ -120,6 +122,8 @@ SDK_TO_MCP: dict[str, str] = {
     "add_subdomain":           "add_subdomain",
     "delete_subdomain":        "delete_subdomain",
     "link_domain":             "link_domain",
+    "get_domain_nginx_snippet": "get_site_nginx_snippet",     # rename: it is the site's proxy
+    "set_domain_nginx_snippet": "set_site_nginx_snippet",     # rename: it is the site's proxy
     "set_domain_usage":        "set_domain_usage",
     "domain_settings":         "domain_settings",
     "transfer_out_domain":     "transfer_out_domain",
@@ -245,10 +249,9 @@ SDK_TO_MCP: dict[str, str] = {
 
 NOT_IN_MCP: dict[str, str] = {
     "download_backup":   "streams a binary archive to a local file; meaningless over MCP — use the CLI (bh backups download)",
-    "create_site":       "auto-triggered by complete_checkout; exposing it would let agents create sites without payment",
+    "create_site":       "misnamed: it reports what payment already provisioned and creates nothing. get_checkout_status returns the same state plus the API key",
     "get_plan":          "subsumed by list_plans which returns full detail",
     "list_sites":        "not a priority; agents can call whoami for account overview",
-    "cf_analytics":      "low-signal for agents; revisit if requested",
     "ftp_set_password":  "password-handling surface; confirm with user before exposing",
 }
 
@@ -266,7 +269,38 @@ MCP_TOOLS_WITHOUT_SDK_TARGET: set[str] = {
 
 # ── Ignored client attributes (helpers, not API methods) ─────────────────
 
-_CLIENT_NON_API = {"set_api_key", "get_api_key"}
+_CLIENT_NON_API = {
+    "set_api_key", "get_api_key",
+    # Session state, not API calls: they move a checkout_secret in and out
+    # of the client so a caller can persist it across processes.
+    "set_checkout_secret", "get_checkout_secret",
+}
+
+
+def _defined_tool_names() -> set:
+    """Names of functions carrying an @mcp.tool() decorator in server.py.
+
+    Parsed from source rather than imported: this runs at server.py's own import
+    time, so the module is mid-execution and its namespace is not yet populated.
+    """
+    import ast
+    import pathlib
+
+    src_path = pathlib.Path(__file__).with_name("server.py")
+    try:
+        tree = ast.parse(src_path.read_text())
+    except (OSError, SyntaxError):
+        return set()          # cannot read it — leave the other checks to speak
+
+    names = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        for dec in node.decorator_list:
+            fn = dec.func if isinstance(dec, ast.Call) else dec
+            if isinstance(fn, ast.Attribute) and fn.attr == "tool":
+                names.add(node.name)
+    return names
 
 
 def validate() -> None:
@@ -311,6 +345,19 @@ def validate() -> None:
     tool_names = list(SDK_TO_MCP.values())
     dupes = {t for t in tool_names if tool_names.count(t) > 1}
     assert not dupes, f"Duplicate MCP tool names in SDK_TO_MCP: {sorted(dupes)}"
+
+    # 6. Every mapped tool name must actually be defined in server.py.
+    #    Checks 1-5 only compare this file against the SDK, so a name could be
+    #    promised here with no function behind it and nothing would notice —
+    #    delete_subdomain sat that way until 2026-08-25. The registry is what an
+    #    agent is told exists; a name in it that resolves to nothing is a tool
+    #    the agent will try to call and cannot.
+    for missing in sorted(set(tool_names) - _defined_tool_names()):
+        raise AssertionError(
+            f"SDK_TO_MCP maps to tool {missing!r}, which is not defined in "
+            f"server.py. Write the @mcp.tool() function, or move the SDK method "
+            f"to NOT_IN_MCP."
+        )
 
 
 # Validate at import time — fail fast, fail loud.
