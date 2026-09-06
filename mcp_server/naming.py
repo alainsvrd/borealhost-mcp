@@ -24,6 +24,9 @@ from borealhost_sdk import Client
 # requires a semver bump + changelog note.
 
 SDK_TO_MCP: dict[str, str] = {
+    "add_site":                "add_site",
+    "set_site_type":           "set_site_type",
+    "get_wallet":              "get_wallet",
     # Auth / identity
     "register":                "register",
     "whoami":                  "whoami",
@@ -216,6 +219,9 @@ SDK_TO_MCP: dict[str, str] = {
     "list_firewall_rules":     "list_firewall_rules",
     "add_firewall_rule":       "add_firewall_rule",
     "remove_firewall_rule":    "remove_firewall_rule",
+    "list_port_forwards":      "list_port_forwards",
+    "add_port_forward":        "add_port_forward",
+    "remove_port_forward":     "remove_port_forward",
 
     # On-demand compute (LeaseWeb Public Cloud, hourly, ca-central-1)
     "list_compute_types":      "list_compute_types",

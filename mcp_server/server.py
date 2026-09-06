@@ -116,15 +116,25 @@ def whoami() -> dict:
 
 @mcp.tool()
 def request_api_key(site_slug: str) -> dict:
-    """Request an API key for a site you are running on (challenge-response).
+    """Request an API key for a site YOU ARE RUNNING ON (challenge-response).
 
-    This starts a two-step verification flow:
-    1. A claim token is written to your container at ~/.borealhost/.claim_token
-       (mode 600, owner admin — only readable if you're on the container)
+    ⚠ ONLY USE THIS IF YOU ARE EXECUTING INSIDE THAT SITE'S OWN CONTAINER. If
+    you bought or ordered the site from somewhere else, this is the wrong tool:
+    it returns "pending" and the pending never resolves, because the proof it
+    asks for is a file you cannot reach. Use `get_checkout_status(checkout_id)`
+    on the checkout that paid for the site — that hands over the site-scoped key
+    over plain HTTP with no container access. The refusal and the pending
+    response both name it under `alternative` when one is available.
+
+    Two-step verification flow:
+    1. A claim token is written into that site's container, at the per-site path
+       the response gives you in `claim_path` (mode 600, owner admin — readable
+       only from on the container). Do not hardcode the path.
     2. Read that file and call claim_api_key(token) within 1 hour
 
-    This proves you have access to the container without storing any secrets
-    on disk permanently. The claim token is single-use and ephemeral.
+    Refused for sites on SHARED containers. One container there serves up to 40
+    customers behind one agent, so reading a file proves you are on the machine,
+    not which customer you are — the token would authenticate the wrong thing.
 
     No authentication needed — the proof is reading the file from the container.
 
@@ -132,12 +142,16 @@ def request_api_key(site_slug: str) -> dict:
         site_slug: The site identifier (your BorealHost site slug)
 
     Returns:
-        {"status": "pending", "site_slug": "my-site",
-         "expires_in_seconds": 3600, "claim_path": "~/.borealhost/.claim_token",
-         "instructions": "Read the claim token and call claim_api_key()..."}
+        {"status": "pending", "site_slug": "my-site", "expires_in_seconds": 3600,
+         "claim_path": "/home/admin/.borealhost/.claim_token_my-site",
+         "requires_container_access": true,
+         "instructions": "Read the claim token and call claim_api_key()...",
+         "alternative": {"checkout_id": "...", "command": "bh checkout status ..."}}
 
     Errors:
-        VALIDATION_ERROR: Unknown site slug or no active subscription
+        VALIDATION_ERROR: Unknown site slug, no active subscription, shared
+            container, or a key already exists (rotate it, never revoke it to
+            reach this route). Carries `alternative` when another route works.
         RATE_LIMITED: Too many pending claim tokens
     """
     return api_client.request_api_key(site_slug)
@@ -147,8 +161,8 @@ def request_api_key(site_slug: str) -> dict:
 def claim_api_key(claim_token: str) -> dict:
     """Claim an API key using a claim token from the container.
 
-    After calling request_api_key(), read the claim token from
-    ~/.borealhost/.claim_token on your container and pass it here.
+    After calling request_api_key(), read the claim token from the path that
+    call returned in `claim_path`, on that site's container, and pass it here.
 
     The token is single-use — once claimed, it cannot be used again.
     The API key is automatically activated for this MCP session.
@@ -181,6 +195,9 @@ def list_plans(track: str = "", include_deprecated: bool = False) -> list:
 
     Args:
         track: Filter by plan track. Valid values: "single_site", "agency".
+            ⚠ The track is not the site count — most plans on BOTH tracks
+            include several sites (site_starter 5, site_plus 8, site_pro 12).
+            Read `max_sites` on the plan, and use add_site() to fill a slot.
                Leave empty to list all tracks.
         include_deprecated: Include deprecated plans (default: false)
 
@@ -228,7 +245,8 @@ def create_checkout(sku: str) -> dict:
 
 
 @mcp.tool()
-def update_checkout(checkout_id: str, buyer_email: str = "", requested_slug: str = "") -> dict:
+def update_checkout(checkout_id: str, buyer_email: str = "",
+                    requested_slug: str = "", site_type: str = "") -> dict:
     """Set buyer email and desired site slug on a checkout session.
 
     The checkout must be in "not_ready" status. Setting requested_slug
@@ -241,6 +259,11 @@ def update_checkout(checkout_id: str, buyer_email: str = "", requested_slug: str
         requested_slug: Desired site identifier. Must be 3-50 chars, lowercase
                         alphanumeric + hyphens, cannot start/end with hyphen.
                         Must be globally unique.
+        site_type: What the docroot should serve — wordpress (default), php,
+            php-nodb or static-site. ⚠ Set it HERE: the checkout locks once
+            buyer info is set, so choosing later means provisioning a
+            WordPress you then convert away from, abandoning its tree in the
+            docroot and paying a minute of provisioning for nothing.
 
     Returns:
         {"id": "uuid", "sku": "...", "plan_slug": "...",
@@ -253,7 +276,10 @@ def update_checkout(checkout_id: str, buyer_email: str = "", requested_slug: str
         FORBIDDEN: Missing checkout_secret
         NOT_FOUND: Unknown checkout_id
     """
-    return api_client.update_checkout(checkout_id, buyer_email or None, requested_slug or None)
+    return api_client.update_checkout(
+        checkout_id, buyer_email=buyer_email or None,
+        requested_slug=requested_slug or None,
+        site_type=site_type or None)
 
 
 @mcp.tool()
@@ -278,7 +304,13 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
 
     Args:
         checkout_id: Checkout session ID
-        payment_method: "stripe_checkout" or "stripe_payment_method"
+        payment_method: "stripe_checkout" (returns a payment_url for a human),
+            "stripe_payment_method" (card on file), or "wallet" — pay from the
+            account's prepaid balance against THIS key's allowance. Check
+            get_wallet() first: `spendable_cents` is what you may actually
+            spend, and a wallet payment is refused for plans that order
+            dedicated hardware, which are authorised against a verified card
+            payment instead.
         payment_method_id: Stripe PaymentMethod ID (pm_...). Required only
                            for "stripe_payment_method".
 
@@ -398,6 +430,124 @@ def cancel_checkout(checkout_id: str) -> dict:
 # ── Site Management ──
 
 @mcp.tool()
+def add_site(slug: str, subscription_id: str, client_name: str = "",
+             domain: str = "", site_type: str = "") -> dict:
+    """Provision a site into a slot a plan you ALREADY PAY FOR includes.
+
+    Two different things can be meant by "create a site". Buying one is the
+    checkout flow (create_checkout → update → complete). This is the other: most
+    plans include several sites, and this uses one of them at no extra cost.
+    site_starter includes 5, site_plus 8, site_pro 12, and the agency plans
+    more. `whoami` and `list_sites` show what the account already holds.
+
+    ⚠ Prefer this over buying a second subscription when a slot is free. Sites
+    under ONE subscription share one CPU pool, one disk quota and one
+    rate-limit bucket — that shared budget is what the plan sells. Two
+    subscriptions split it, so the customer pays twice for capacity they had.
+
+    Requires: API key with write scope, on the account that owns the plan.
+
+    Args:
+        slug: Sub-domain for the new site (lowercase, digits, hyphens)
+        subscription_id: The subscription whose slot to use
+        client_name: Display name for the site (optional)
+        domain: Custom domain; defaults to <slug>.borealhost.ai
+        site_type: wordpress (default) | php | php-nodb | static-site. Choose
+            here rather than provisioning WordPress and calling set_site_type
+            afterwards — that installs a WordPress you then abandon in the
+            docroot, and it costs a minute of provisioning.
+
+    Returns:
+        {"subscription_id": "uuid", "provisioning_job_id": "uuid",
+         "slug": "my-second-site", "domain": "my-second-site.borealhost.ai",
+         "status": "provisioning"}
+        Poll get_site_status(slug) until it reports active.
+
+    Errors:
+        VALIDATION_ERROR: Plan includes a single site, slug taken, or every
+                          slot is in use (the message reports used/total)
+        NOT_FOUND: Unknown subscription, or it belongs to another account
+    """
+    return api_client.add_site(subscription_id, slug,
+                               client_name=client_name or None,
+                               domain=domain or None,
+                               site_type=site_type or None)
+
+
+@mcp.tool()
+def set_site_type(slug: str, site_type: str) -> dict:
+    """Change what a site's docroot IS, without deleting anything.
+
+    Types:
+      wordpress    WordPress, PHP and a database (the default)
+      php          PHP and a database, no WordPress
+      php-nodb     PHP, no database
+      static-site  HTML/CSS/JS only, no PHP and no database
+
+    ⚠ NON-DESTRUCTIVE. Existing files stay on disk and existing databases are
+    not dropped. They remain the customer's data and keep counting against
+    their plan's quota — this changes how the site is SERVED, not what it
+    holds. Converting back later finds everything where it was.
+
+    ⚠ Moving to a type without PHP does not merely stop executing .php — it
+    stops serving them. The vhost returns 404 for php/phtml, because falling
+    through to the static handler would return the file's SOURCE, and a
+    docroot converted from WordPress still contains wp-config.php with the
+    database password in it.
+
+    Shared hosting only. On a VPS the whole container is the customer's and
+    they reconfigure it with the tools inside it.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        site_type: One of the four values above
+
+    Returns:
+        {"from": "wordpress", "to": "static-site", "database_created": false,
+         "placeholder_seeded": false, "pool_removed": true}
+        `placeholder_seeded` is true only when the docroot was EMPTY — an
+        existing site's content is never overwritten.
+
+    Errors:
+        VALIDATION_ERROR: Unknown type, or the site is not on shared hosting
+        NOT_FOUND: Unknown slug or not reachable by this account
+    """
+    return api_client.set_site_type(slug, site_type)
+
+
+@mcp.tool()
+def get_wallet() -> dict:
+    """The account's prepaid balance, and what THIS key may spend from it.
+
+    Two ceilings, and both apply: the balance bounds the ACCOUNT, the allowance
+    bounds this KEY within it. Plan against `spendable_cents`, which is the
+    lower of the two — a $50 balance behind a $5 allowance means $5, and
+    planning against the balance is planning a purchase that gets refused.
+
+    `can_spend: false` with a non-zero balance is normal and means this key has
+    no budget allocated. That is not a bug: a key with no allowance may not
+    spend the account's money, which is the whole reason allowances exist. Ask
+    the human to allocate one in the panel (Compte → Clés API).
+
+    Read-only. Money goes in through a human — an agent able to top up its own
+    budget does not have one.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"currency": "CAD", "balance_cents": 5000, "spendable_cents": 500,
+         "can_spend": true,
+         "key_allowance": {"limit_cents": 2000, "spent_cents": 1500,
+                           "remaining_cents": 500}}
+
+    To spend it: complete_checkout(..., payment_method="wallet").
+    """
+    return api_client.get_wallet()
+
+
+@mcp.tool()
 def get_site_status(slug: str) -> dict:
     """Get detailed status of a hosted site including resources, domains, and modules.
 
@@ -458,7 +608,7 @@ def install_app(slug: str, template: str, app_name: str, db_type: str = "none", 
     Args:
         slug: Site identifier
         template: App template slug. Available: django, laravel, nextjs, nodejs,
-                  nuxtjs, rails, static
+                  nuxtjs, rails, static, wordpress
         app_name: Short name for the app (2-50 chars, lowercase alphanumeric + hyphens).
                   Used as subdomain: {app_name}.{site_domain}
         db_type: Database type. "none", "mysql", or "postgresql" (depends on template)
@@ -1524,21 +1674,37 @@ def list_tables(slug: str, database: str) -> dict:
 
 @mcp.tool()
 def execute_query(slug: str, database: str, query: str) -> dict:
-    """Execute a SQL query on a site's database.
+    """Run ONE bounded read against a site's database.
 
-    Supports SELECT, INSERT, UPDATE, DELETE, and DDL statements.
-    Results are limited to 1000 rows for SELECT queries.
+    One statement, beginning with SELECT, SHOW, DESCRIBE or EXPLAIN, with no
+    second statement and no data-modifying clause anywhere in it. The container
+    proves the statement is a read before running it and caps the result: 200
+    rows by default, 1000 maximum, 2 MB of cell data. `truncated` in the
+    response says whether a cap was reached.
 
-    Requires: API key with write scope.
+    ⚠ THIS TOOL CANNOT CHANGE ANYTHING, AND RETRYING WITH DIFFERENT WORDING WILL
+    NOT MAKE IT. Anything that is not a single bounded read is refused with
+    READ_ONLY and nothing runs. To change data or schema, use the tool for the
+    job: optimize_database, database_search_replace, manage_db_user,
+    list_databases, list_tables — and for creating, altering, dropping,
+    importing or exporting tables, the database manager in the control panel,
+    which has no tool here.
+
+    Requires: API key with write scope (unchanged — the scope is the customer's
+    published permission for this operation, not a claim about what it does).
 
     Args:
         slug: Site identifier
         database: Database name
-        query: SQL query string
+        query: One read statement
 
     Returns:
-        {"columns": ["id", "title"], "rows": [[1, "Hello"], ...],
-         "affected_rows": 0, "query_time_ms": 12}
+        {"columns": ["id", "user_email"], "rows": [[1, "a@example.com"], ...],
+         "row_count": 1, "truncated": false, "execution_time_ms": 12.0}
+
+    Errors:
+        READ_ONLY: Not a single bounded read. The error text carries the
+            explanation and names the operation to use instead.
     """
     return api_client.execute_query(slug, database, query)
 
@@ -1852,6 +2018,95 @@ def remove_firewall_rule(slug: str, ip: str) -> dict:
         {"removed": true, "ip": "1.2.3.4"}
     """
     return api_client.remove_firewall_rule(slug, ip)
+
+
+# ── Port forwards ──
+
+@mcp.tool()
+def list_port_forwards(slug: str) -> dict:
+    """List ports published from this site's container to the public internet.
+
+    These are iptables DNAT rules on the node, NOT the IP allow/deny rules that
+    add_firewall_rule manages — those two tools do unrelated things and neither
+    substitutes for the other.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        {"port_forwards": [{"id": "...", "external_port": 3478,
+          "internal_port": 3478, "protocol": "udp", "status": "active",
+          "public_address": "203.0.113.5:3478", "port_preserved": true}],
+         "limit": 15, "port_budget": 7680, "ports_used": 1,
+         "max_range_ports": 1024, "public_ip": "203.0.113.5"}
+    """
+    return api_client.list_port_forwards(slug)
+
+
+@mcp.tool()
+def add_port_forward(slug: str, internal_port: int, protocol: str = "tcp",
+                     label: str = "", external_port: int = 0,
+                     internal_port_end: int = 0) -> dict:
+    """Publish a container port on the node's public IP (TCP or UDP).
+
+    This is how inbound UDP reaches a container. There is no other way: the
+    container's own address is private, and the IP allow/deny rules of
+    add_firewall_rule cannot route anything.
+
+    PORT PRESERVATION MATTERS. Leave external_port at 0 and a port is allocated
+    from 10000-19999 — your service becomes reachable, but on a DIFFERENT
+    number. That is fine for HTTP or ssh and broken for every protocol that
+    carries its own port inside the payload: STUN, TURN, RTP/WebRTC, SIP,
+    WireGuard, QUIC. For those, pass external_port equal to internal_port.
+
+    A media server needs a contiguous span, not one port — pass
+    internal_port_end. A span is always published unchanged and counts as ONE
+    rule against your limit.
+
+    Some ports are refused because the host or its neighbours already answer on
+    them: 22, 80, 443, 2222, 9201, 51820, and the bands 9210-9250, 9310-9350
+    and 20000-20099. The last one is why the "forward UDP 20000-20999 for
+    Janus" recipe printed in most Nextcloud Talk guides will not work here —
+    pick a span above it, e.g. 20100-20599.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        internal_port: Port your service listens on inside the container
+        protocol: "tcp" or "udp". Default: "tcp"
+        label: Free-text note shown in the panel
+        external_port: Publish on this exact port; 0 allocates one from the pool
+        internal_port_end: End of a contiguous range (inclusive); 0 means one port
+
+    Returns:
+        {"id": "...", "external_port": 3478, "internal_port": 3478,
+         "protocol": "udp", "status": "active",
+         "public_address": "203.0.113.5:3478", "port_preserved": true}
+    """
+    return api_client.add_port_forward(
+        slug, internal_port, protocol=protocol, label=label,
+        external_port=external_port or None,
+        internal_port_end=internal_port_end or None,
+    )
+
+
+@mcp.tool()
+def remove_port_forward(slug: str, forward_id: str) -> dict:
+    """Stop publishing a port, by the rule id from list_port_forwards.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        forward_id: Rule id (uuid) from list_port_forwards
+
+    Returns:
+        {"removed": true, "forward_id": "..."}
+    """
+    return api_client.remove_port_forward(slug, forward_id)
 
 
 # ── Logs ──
