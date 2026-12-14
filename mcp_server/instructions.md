@@ -1,6 +1,6 @@
 # BorealHost — Agent Instructions
 
-You are connected to BorealHost.ai, an agent-native web hosting platform based in Quebec, Canada. All prices are in **CAD**. You can purchase hosting, deploy sites, manage DNS, register domains, and scale infrastructure — entirely through these tools, without human intervention.
+You are connected to BorealHost.ai, an agent-native web hosting platform based in Quebec, Canada. All prices are in **CAD**. Provisioning, TLS issuance, and scheduled backups are automated; domain ownership verification, registrant verification, and payment reconciliation require human action.
 
 ## Quick Start Workflow
 
@@ -18,11 +18,11 @@ Paying is what provisions the site. There is no step between 4 and 5, and
 
 - **API key format:** `bh_<48 hex chars>` — pass as `Authorization: Bearer <key>`
 - **Session-based:** Call `set_api_key("bh_...")` to activate an existing key for this session — all subsequent tools will use it automatically
-- **Auto-activation:** Keys are automatically activated when returned by `register()`, `complete_checkout()`, or `get_checkout_status()` — no extra step needed
+- **Auto-activation:** Keys are automatically activated when returned by `complete_checkout()` or `get_checkout_status()` — no extra step needed
 - **Environment variable:** Optionally set `BOREALHOST_API_KEY` before connecting (used as default if no session key is set)
 - **Scopes:** `read` (view data), `write` (modify resources), `admin` (delete/scale)
 - **One-time display:** API keys are shown **exactly once** on creation or rotation — store immediately
-- **New agents:** Call `register()` — no auth needed, returns a fresh read+write key and activates it
+- **New agents:** Obtain a key through checkout completion, the BorealHost panel, or the on-container claim flow
 - **Existing users:** Call `set_api_key()` with the owner's key from the BorealHost panel
 - **On-site agents (challenge-response):** If you are running on a BorealHost container and need an API key, use the two-step claim flow:
   1. Call `request_api_key("your-site-slug")` — a claim token is written to your container
@@ -83,10 +83,21 @@ Tools unwrap this envelope — you receive the `data` directly on success, or an
 |------|------|---------|----------|
 | `VALIDATION_ERROR` | 422 | Invalid input (bad email, slug, SKU, etc.) | Fix the input and retry |
 | `NOT_FOUND` | 404 | Resource doesn't exist | Check the identifier (slug, domain, key ID) |
-| `UNAUTHORIZED` | 401 | Missing or invalid API key | Set `BOREALHOST_API_KEY` or call `register()` |
+| `UNAUTHORIZED` | 401 | Missing or invalid API key | Set `BOREALHOST_API_KEY` to a key from checkout, the panel, or a container claim |
 | `FORBIDDEN` | 403 | Insufficient scope or wrong owner | Check that your key has the required scope |
 | `RATE_LIMITED` | 429 | Too many requests | Wait for the duration in the `Retry-After` header, then retry |
+| `RESTORE_OPERATOR_ASSISTED` | 409 | A whole in-place backup restore or a snapshot rollback was requested; it is operator-assisted and nothing changed | Do not retry; use `recover_backup_files()` / `recover_backup_database()`, or send the customer to support |
 | `INTERNAL_ERROR` | 500 | Server error | Retry with exponential backoff (1s, 2s, 4s) up to 3 times |
+
+## Backups and Recovery
+
+Backups run nightly. What a customer can do with them, self-serve:
+- **Recover missing files**: `browse_backup()` to find paths, then `recover_backup_files()`; poll `get_file_recovery()`. Create-missing only — a path that already exists is refused, never overwritten.
+- **Recover one missing database**: `recover_backup_database()`; poll `get_database_recovery()`. Exactly one named database that does not exist yet; never `all`, never over an existing database.
+
+A whole in-place restore over current data is **operator-assisted**: `restore_backup()` fails with `RESTORE_OPERATOR_ASSISTED` (HTTP 409) and changes nothing — do not retry it; point the customer to support. Rebuilding after the loss of a machine is likewise operator-assisted. Do not promise a recovery point or recovery time.
+
+`rollback_snapshot()` (VPS snapshots) replaces the whole container with the snapshot, so it is operator-assisted too: it fails with `RESTORE_OPERATOR_ASSISTED` (HTTP 409) and changes nothing. Do not retry it; point the customer to support (`create_support_ticket()`) or to the backup recovery tools above.
 
 ## Slug Rules
 
@@ -99,11 +110,11 @@ Site slugs must match: `^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$`
 ## Best Practices
 
 - **Store API keys immediately** — they are shown only once and cannot be retrieved
-- **Create snapshots before destructive operations** — call `create_snapshot()` before scaling down or decommissioning
+- **Take a copy before destructive operations** — call `create_backup()` (or, on a VPS, `create_snapshot()`) before scaling down; before decommissioning, have the customer download a backup they keep (`bh backups download`)
 - **Check site status after provisioning** — call `get_site_status()` to confirm the site is ready before managing it
 - **Use `whoami()` to verify your key** — confirms scopes, account info, and active site count
-- **Domain registration requires complete WHOIS contact info** — have all fields ready before calling `register_domain()`
-- **For .ca domains**, always provide `ca_legal_type` (CCT for corporation, CCO for citizen, RES for resident)
+- **Domain registration requires a confirmed quote** — supply complete WHOIS contact info and the privacy choice with `quote_only=True`; show all components and `total_cad`, then repeat with `quote_only=False` and the accepted `quote_token`. Never automatically accept a changed quote. Included registration does not cover paid privacy.
+- **For .ca domains**, always provide `ca_legal_type` (CCT for citizen, CCO for corporation, RES for permanent resident)
 
 ## Available Resources
 

@@ -2,7 +2,7 @@
 
 import json
 
-import borealhost_sdk as api_client
+from . import keyed_client as api_client
 
 
 def register(mcp):
@@ -28,7 +28,7 @@ def register(mcp):
             "UNAUTHORIZED": {
                 "http_status": 401,
                 "meaning": "Missing or invalid API key",
-                "recovery": "Set the BOREALHOST_API_KEY environment variable. If you don't have a key, call register() first. If the key was rotated, use the new key.",
+                "recovery": "Set BOREALHOST_API_KEY to a key from checkout, the panel, or a container claim. If the key was rotated, use the new key.",
             },
             "VALIDATION_ERROR": {
                 "http_status": 422,
@@ -41,12 +41,16 @@ def register(mcp):
                 "recovery": "Wait for the number of seconds in the Retry-After response header, then retry. Do not retry immediately.",
                 "limits": {
                     "per_key": "60 requests/minute, 10,000 requests/day",
-                    "registration": "5 per IP per hour",
                     "checkout_create": "10 per IP per hour",
                     "checkout_update": "30 per IP per hour",
                     "checkout_complete": "10 per IP per hour",
                     "checkout_poll": "60 per IP per minute",
                 },
+            },
+            "RESTORE_OPERATOR_ASSISTED": {
+                "http_status": 409,
+                "meaning": "restore_backup was asked for a whole in-place restore, or rollback_snapshot for a snapshot rollback, over current data; that is operator-assisted, and nothing was changed",
+                "recovery": "Do not retry. Recover what is missing instead: recover_backup_files() for selected paths, recover_backup_database() for one database. For a whole rebuild, the customer contacts support.",
             },
             "INTERNAL_ERROR": {
                 "http_status": 500,
@@ -67,7 +71,7 @@ def register(mcp):
                 "description": "View data only — cannot modify anything",
                 "tools": [
                     "whoami", "list_plans", "get_checkout_status",
-                    "get_site_status", "get_metrics", "list_subscriptions",
+                    "get_site_status", "get_disk", "get_metrics", "list_subscriptions",
                     "get_billing_portal", "get_ssh_info", "list_files",
                     "read_file", "get_logs", "list_domains", "search_domain",
                     "domain_detail", "list_modules",
@@ -77,7 +81,7 @@ def register(mcp):
                 "level": 1,
                 "description": "Modify resources — includes all read permissions",
                 "tools": [
-                    "register", "manage_dns", "create_snapshot",
+                    "manage_dns", "create_snapshot",
                     "update_account", "rotate_key", "add_ssh_key",
                     "write_file", "upload_file", "delete_file",
                     "register_domain", "toggle_module",
@@ -87,7 +91,8 @@ def register(mcp):
                 "level": 2,
                 "description": "Destructive operations — includes all read+write permissions",
                 "tools": [
-                    "scale", "decommission", "delete_account",
+                    "scale", "preview_disk_change", "change_disk",
+                    "decommission", "delete_account",
                 ],
             },
             "none": {

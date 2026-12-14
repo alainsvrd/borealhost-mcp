@@ -83,7 +83,9 @@ class ToolErrorTests(unittest.TestCase):
             status_code=400,
             detail=DETAIL_EN,
         )
-        with patch.object(borealhost_sdk, "execute_query", side_effect=refusal):
+        # The server resolves a client per caller (mcp_server.keyed_client), so the
+        # SDK's module-level shim is never called: patch the Client method.
+        with patch.object(borealhost_sdk.Client, "execute_query", side_effect=refusal):
             with self.assertRaises(ApiError) as raised:
                 tool("example-site", "example_db", "DELETE FROM t")
         self.assertIn("typed database operations", str(raised.exception))

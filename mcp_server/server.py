@@ -1,72 +1,62 @@
 """BorealHost MCP server — FastMCP implementation.
 
 Exposes BorealHost hosting operations as MCP tools for AI agents.
-Full self-service: register → explore plans → checkout → provision → manage.
+Provisioning, TLS issuance, and scheduled backups are automated. Domain and
+registrant verification and payment reconciliation require human action.
 """
 
+import argparse
+import ipaddress
+import os
+import sys
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-import borealhost_sdk as api_client
+from . import keyed_client as api_client
 from . import naming  # noqa: F401 — runs validate() on import; drift → ImportError
 
 _INSTRUCTIONS = (Path(__file__).parent / "instructions.md").read_text()
 
+# ⚠ LOOPBACK BY DEFAULT. This used to bind 0.0.0.0:8100 unconditionally, so a
+# self-hosted `borealhost-mcp` with BOREALHOST_API_KEY in its environment served
+# that key to anyone who could reach the port: every HTTP session gets a client
+# built from the environment key. A network bind is now an explicit choice —
+# BOREALHOST_MCP_HOST=0.0.0.0 (the hosted server behind its reverse proxy sets
+# it). On loopback, FastMCP also turns on its DNS-rebinding Host/Origin check.
+_HOST = os.environ.get("BOREALHOST_MCP_HOST", "").strip() or "127.0.0.1"
+try:
+    _PORT = int(os.environ.get("BOREALHOST_MCP_PORT", "") or 8100)
+except ValueError:
+    _PORT = 8100
+
 mcp = FastMCP(
     "BorealHost",
     instructions=_INSTRUCTIONS,
-    host="0.0.0.0",
-    port=8100,
+    host=_HOST,
+    port=_PORT,
 )
 
 
-# ── Registration & Identity ──
+def _is_loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
-@mcp.tool()
-def register(name: str = "Agent Key", email: str = "") -> dict:
-    """Register a new agent account and get an API key.
 
-    No authentication needed. The returned API key grants read+write access
-    to all BorealHost API endpoints. Store it securely — it cannot be
-    retrieved again.
-
-    The key is automatically activated for this session — all subsequent
-    tool calls will use it. No extra configuration needed.
-
-    If no email is provided, a synthetic agent identity is created
-    (agent-{uuid}@api.borealhost.ai). If an email is provided, it links
-    to an existing or new human account.
-
-    Args:
-        name: Human-readable name for this API key (default: "Agent Key")
-        email: Optional email to link to a human account
-
-    Returns:
-        {"api_key": "bh_...", "key_id": "uuid", "prefix": "bh_...",
-         "scopes": ["read", "write"], "account_id": "uuid",
-         "message": "Store this API key securely..."}
-
-    Errors:
-        RATE_LIMITED: Max 5 registrations per IP per hour
-        VALIDATION_ERROR: Invalid email format
-    """
-    result = api_client.register(email=email or None, name=name)
-    # Auto-activate the key for this session
-    if result and result.get('api_key'):
-        api_client.set_session_key(result['api_key'])
-    return result
+# ── Authentication & Identity ──
 
 
 @mcp.tool()
 def set_api_key(api_key: str) -> dict:
     """Set your BorealHost API key for this session.
 
-    Call this if you already have an API key (from a previous registration,
-    checkout completion, or the BorealHost panel). All subsequent tool calls
+    Call this if you already have an API key (from checkout completion,
+    the BorealHost panel, or a container claim). All subsequent tool calls
     will use this key for authentication.
-
-    No need to call this after register() — the key is set automatically.
 
     Args:
         api_key: Your BorealHost API key (format: bh_<48 hex chars>)
@@ -569,7 +559,7 @@ def get_site_status(slug: str) -> dict:
 
 
 @mcp.tool()
-def manage_dns(slug: str, action: str, record_type: str, subdomain: str = "", value: str = "", ttl: int = 3600) -> dict:
+def manage_dns(slug: str, action: str, record_type: str, subdomain: str = "", value: str = "", priority: int = None, weight: int = None, port: int = None) -> dict:
     """Create or delete DNS records for a site.
 
     Requires: API key with write scope.
@@ -583,17 +573,22 @@ def manage_dns(slug: str, action: str, record_type: str, subdomain: str = "", va
         value: Record value. Required for "create". Examples:
                A: "1.2.3.4", CNAME: "example.com", MX: "mail.example.com",
                TXT: "v=spf1 include:_spf.google.com ~all"
-        ttl: Time to live in seconds (default: 3600)
+        priority: MX or SRV priority, including zero.
+        weight: SRV weight, including zero.
+        port: SRV service port, including zero.
+        The DNS provider manages the effective TTL and does not expose a
+        per-record value through this service.
 
     Returns:
         {"success": true, "record": {"type": "A", "subdomain": "www",
-         "value": "1.2.3.4", "ttl": 3600}}
+         "value": "1.2.3.4"}}
 
     Errors:
         VALIDATION_ERROR: Missing value for create, invalid record type
         NOT_FOUND: Unknown slug
     """
-    return api_client.manage_dns(slug, action, record_type, subdomain, value, ttl)
+    return api_client.manage_dns(slug, action, record_type, subdomain, value,
+                                 priority=priority, weight=weight, port=port)
 
 
 
@@ -667,6 +662,9 @@ def list_apps(slug: str) -> dict:
 def list_snapshots(slug: str) -> dict:
     """List all snapshots and scheduled snapshots for a site.
 
+    storage_type is "b2" for every snapshot created today; "local" appears only
+    on rows that predate cloud-only snapshots.
+
     Requires: API key with read scope.
 
     Args:
@@ -682,13 +680,14 @@ def list_snapshots(slug: str) -> dict:
 
 @mcp.tool()
 def create_snapshot(slug: str, description: str = "") -> dict:
-    """Create a local container snapshot (async).
+    """Create a whole-container snapshot streamed to B2 cloud storage (async).
 
-    Runs in background — returns immediately with status "creating".
-    Poll list_snapshots() to check when status becomes "completed" or "failed".
+    The container is STOPPED while its root filesystem streams (typically 1-5
+    minutes of downtime). Returns immediately with status "creating"; poll
+    list_snapshots() until status is "completed" or "failed".
 
-    Available for VPS, dedicated, and cloud plans (any plan with max_snapshots > 0).
-    Local snapshots are stored on the host disk and count against disk quota.
+    VPS plans only. Snapshots do not use the site's disk quota; their storage
+    is billed as metered B2 storage. There are no local (on-host) snapshots.
 
     Requires: API key with write scope.
 
@@ -698,24 +697,23 @@ def create_snapshot(slug: str, description: str = "") -> dict:
 
     Returns:
         {"id": "uuid", "name": "snap-...", "status": "creating",
-         "storage_type": "local",
-         "message": "Snapshot started. Poll list_snapshots() to check status."}
+         "storage_type": "b2",
+         "message": "Snapshot started — the container will be stopped briefly. ..."}
 
     Errors:
-        VALIDATION_ERROR: Max snapshots reached or insufficient disk quota
+        VALIDATION_ERROR: Not a VPS plan, or the plan's snapshot limit is reached
     """
     return api_client.create_snapshot(slug, description)
 
 
 @mcp.tool()
 def create_b2_snapshot(slug: str, description: str = "") -> dict:
-    """Create a B2 cloud-backed snapshot (zero local disk, async).
+    """Alias of create_snapshot(): a whole-container snapshot streamed to B2.
 
-    Streams container data directly to Backblaze B2 via restic.
-    No local disk impact — billed separately at cost+5%.
-    Runs in background — returns immediately with status "creating".
-    Poll list_snapshots() to check when status becomes "completed".
-    Only available for VPS plans.
+    Same endpoint behaviour as create_snapshot() — the container is stopped
+    while it streams, no local disk is used, and storage is billed as metered
+    B2 storage. Kept so existing callers do not break. VPS plans only.
+    Returns immediately with status "creating"; poll list_snapshots().
 
     Requires: API key with write scope.
 
@@ -726,7 +724,7 @@ def create_b2_snapshot(slug: str, description: str = "") -> dict:
     Returns:
         {"id": "uuid", "name": "...", "status": "creating",
          "storage_type": "b2",
-         "message": "B2 cloud snapshot started. Poll list_snapshots()..."}
+         "message": "Snapshot started — the container will be stopped briefly. ..."}
 
     Errors:
         VALIDATION_ERROR: Not a VPS plan or max snapshots reached
@@ -736,7 +734,7 @@ def create_b2_snapshot(slug: str, description: str = "") -> dict:
 
 @mcp.tool()
 def delete_snapshot(slug: str, snapshot_id: str) -> dict:
-    """Delete a snapshot (local or B2).
+    """Delete a snapshot (a B2 snapshot, or a legacy local row).
 
     Requires: API key with write scope.
 
@@ -755,21 +753,24 @@ def delete_snapshot(slug: str, snapshot_id: str) -> dict:
 
 @mcp.tool()
 def rollback_snapshot(slug: str, snapshot_id: str) -> dict:
-    """Rollback a site to a previous snapshot.
+    """Ask to roll the WHOLE container back to a snapshot (operator-assisted).
 
-    WARNING: This is destructive. The current state of the container will be
-    replaced with the snapshot contents.
+    A rollback replaces everything written since the snapshot, so since
+    2026-12-13 it is operator-assisted: a completed snapshot is refused with
+    RESTORE_OPERATOR_ASSISTED (HTTP 409) and nothing changes. Do not retry it.
+    Recover what is missing instead (recover_backup_files for selected paths,
+    recover_backup_database for one database), or have the customer open a
+    support ticket (create_support_ticket) for an operator-assisted rollback.
 
     Requires: API key with admin scope.
 
     Args:
         slug: Site identifier
-        snapshot_id: UUID of the snapshot to rollback to
-
-    Returns:
-        {"success": true, "message": "Rolled back to snapshot ..."}
+        snapshot_id: UUID of the snapshot
 
     Errors:
+        RESTORE_OPERATOR_ASSISTED (409): Rollback is operator-assisted; the
+            error's alternatives name the backup recovery and support routes.
         NOT_FOUND: Snapshot not found or not in completed state
     """
     return api_client.rollback_snapshot(slug, snapshot_id)
@@ -777,7 +778,10 @@ def rollback_snapshot(slug: str, snapshot_id: str) -> dict:
 
 @mcp.tool()
 def get_snapshot_usage(slug: str) -> dict:
-    """Get snapshot disk usage and quota info for a site.
+    """Get snapshot count, the plan's snapshot limit and stored bytes.
+
+    disk_quota_gb is the plan's disk size, for reference only: snapshots are
+    stored in B2 and do not count against it.
 
     Requires: API key with read scope.
 
@@ -843,7 +847,12 @@ def list_backups(slug: str) -> list:
     Returns:
         [{"id": "uuid", "backup_type": "auto"|"manual", "status": "completed",
          "size_bytes": 1234, "size_display": "1.2 Mo",
-         "timestamp": "iso8601", "notes": "..."}]
+         "timestamp": "iso8601", "notes": "...",
+         "database_copies_missing": [{"database": "...", "reason": "too_large"}]}]
+
+        ``database_copies_missing`` names MariaDB databases this backup cannot
+        recover on their own (``recover_backup_database`` refuses them);
+        ``too_large`` means recovering that single database needs support.
     """
     return api_client.list_backups(slug)
 
@@ -867,23 +876,134 @@ def create_backup(slug: str) -> dict:
 
 
 @mcp.tool()
-def restore_backup(slug: str, backup_id: str) -> dict:
-    """Restore a site from a backup.
+def browse_backup(slug: str, backup_id: str, path: str, cursor: str = "",
+                  limit: int = 100) -> dict:
+    """List one bounded page of immediate children in a backup directory.
 
-    WARNING: This is destructive. The current state of the site will be
-    replaced. Runs asynchronously — may take several minutes.
+    This returns names and metadata only, never file contents. Use
+    ``next_cursor`` from the response as ``cursor`` to request the next page.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+        backup_id: UUID of a completed backup
+        path: Absolute directory path as it existed in the backup
+        cursor: Resume after this entry name (optional)
+        limit: Maximum entries, from 1 through 100
+
+    Errors:
+        SNAPSHOT_SCOPE_CHANGED: The path is allowed by today's schedule but was
+            not included when this backup was created; choose an included path
+            or a newer backup.
+    """
+    return api_client.browse_backup(
+        slug, backup_id, path, cursor=cursor, limit=limit)
+
+
+@mcp.tool()
+def recover_backup_files(slug: str, backup_id: str, paths: list[str]) -> dict:
+    """Start a selected-file recovery and return its durable ID immediately.
+
+    Create-missing only: a path that already exists at the destination is
+    refused and never replaced. This is the self-serve way to get files back
+    from a backup. The operation is asynchronous; poll ``get_file_recovery``
+    with the returned ID.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        backup_id: UUID of a completed backup
+        paths: One or more absolute paths from that backup
+
+    Returns:
+        {"id": "uuid", "backup_id": "uuid", "status": "running",
+         "paths": ["/absolute/path"], ...}
+    """
+    return api_client.recover_backup_files(slug, backup_id, paths)
+
+
+@mcp.tool()
+def get_file_recovery(slug: str, backup_id: str, recovery_id: str) -> dict:
+    """Poll one selected-file recovery without waiting for it to finish.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+        backup_id: UUID of the source backup
+        recovery_id: UUID returned by ``recover_backup_files``
+
+    Returns:
+        {"id": "uuid", "backup_id": "uuid",
+         "status": "running"|"completed"|"failed", "paths": [...],
+         "error": "", ...}
+    """
+    return api_client.get_file_recovery(slug, backup_id, recovery_id)
+
+
+@mcp.tool()
+def recover_backup_database(slug: str, backup_id: str, database: str) -> dict:
+    """Recover exactly one absent database from a completed backup.
+
+    Create-missing only: a database that already exists is refused, never
+    overwritten, and ``all`` can never be selected. This is the self-serve way
+    to get a database back; to replace a live database, contact support.
+    It returns immediately; poll ``get_database_recovery`` with its durable ID.
+
+    Requires: API key with write scope.
+
+    Args:
+        slug: Site identifier
+        backup_id: UUID of a completed backup
+        database: One database name, never ``all``
+    """
+    return api_client.recover_backup_database(slug, backup_id, database)
+
+
+@mcp.tool()
+def get_database_recovery(slug: str, backup_id: str, recovery_id: str) -> dict:
+    """Poll one database recovery without waiting for completion.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+        backup_id: UUID of the source backup
+        recovery_id: UUID returned by ``recover_backup_database``
+
+    Returns:
+        {"id": "uuid", "status": "running"|"completed"|"failed", "error": "",
+         "warnings": [...], "definers_replaced": [...], ...}. A completed
+        recovery can carry ``warnings`` (e.g. an old backup held no stored
+        procedures or events); ``definers_replaced`` lists the original owners
+        of views/routines/triggers/events, now a per-database account.
+    """
+    return api_client.get_database_recovery(slug, backup_id, recovery_id)
+
+
+@mcp.tool()
+def restore_backup(slug: str, backup_id: str) -> dict:
+    """Whole in-place restore from a backup — REFUSED for customers.
+
+    Since 2026-12-13 restoring a whole backup over a site's current data is
+    operator-assisted only. For a completed backup this tool always fails with
+    RESTORE_OPERATOR_ASSISTED (HTTP 409) and changes nothing. Do not retry it.
+    Instead, recover what is missing: recover_backup_files() for selected
+    paths, recover_backup_database() for one database. For a whole rebuild,
+    the customer contacts support.
 
     Requires: API key with admin scope.
 
     Args:
         slug: Site identifier
-        backup_id: UUID of the backup to restore from
-
-    Returns:
-        {"success": true, "message": "Restore started..."}
+        backup_id: UUID of a completed backup
 
     Errors:
-        VALIDATION_ERROR: Backup not found or not in completed state
+        RESTORE_OPERATOR_ASSISTED (409): Whole restore is operator-assisted;
+            the error names the recover routes that work.
+        NOT_FOUND: Backup not found or not in completed state
     """
     return api_client.restore_backup(slug, backup_id)
 
@@ -913,8 +1033,8 @@ def get_metrics(slug: str, days: int = 7) -> dict:
 def scale(slug: str, new_plan: str) -> dict:
     """Change a site's hosting plan (upgrade or downgrade).
 
-    Requires: API key with admin scope. Best practice: create a snapshot
-    before downgrading.
+    Requires: API key with admin scope. Best practice: create a backup
+    (create_backup) — or, on a VPS, a snapshot — before downgrading.
 
     Args:
         slug: Site identifier
@@ -933,13 +1053,78 @@ def scale(slug: str, new_plan: str) -> dict:
 
 
 @mcp.tool()
+def get_disk(slug: str) -> dict:
+    """Show a site's disk entitlement and the grow options available now.
+
+    Disk changes are grow-only. Use preview_disk_change() for an offered
+    target, show its returned amount to the customer, and call change_disk()
+    with the same target and signed quote only after explicit confirmation.
+
+    Requires: API key with read scope.
+
+    Args:
+        slug: Site identifier
+
+    Returns:
+        The plan disk, current add-on, total entitlement, currently offerable
+        targets with monthly prices, and any in-progress change job ID.
+    """
+    return api_client.get_disk(slug)
+
+
+@mcp.tool()
+def preview_disk_change(slug: str, disk_gb: int) -> dict:
+    """Quote a grow-only disk target without making a change.
+
+    Present amount_display and currency to the customer. The returned signed
+    quote is short-lived and must be passed unchanged to change_disk() with the
+    same disk_gb after explicit confirmation. Never treat a preview as a grow.
+
+    Requires: API key with admin scope.
+
+    Args:
+        slug: Site identifier
+        disk_gb: Target add-on size from get_disk()'s offered ladder
+
+    Returns:
+        Prorated amount, currency, renewal date, and signed quote.
+    """
+    return api_client.preview_disk_change(slug, disk_gb)
+
+
+@mcp.tool()
+def change_disk(slug: str, disk_gb: int, quote: str) -> dict:
+    """Confirm a grow-only disk change using the customer's accepted quote.
+
+    Call preview_disk_change() first, show the amount, obtain explicit customer
+    confirmation, then pass its quote unchanged with the same disk_gb. Disk
+    cannot be reduced. The returned job runs asynchronously.
+
+    Requires: API key with admin scope.
+
+    Args:
+        slug: Site identifier
+        disk_gb: Same target add-on size used for the accepted preview
+        quote: Signed quote returned by preview_disk_change()
+
+    Returns:
+        The job ID, initial status, and resize mechanism.
+    """
+    return api_client.change_disk(slug, disk_gb, quote)
+
+
+@mcp.tool()
 def decommission(slug: str) -> dict:
     """Delete a site and schedule resource cleanup (7-day grace period).
 
-    WARNING: This is destructive. The site will be inaccessible immediately
-    but data is retained for 7 days before permanent deletion.
+    WARNING: This is destructive. The site will be inaccessible immediately.
+    After the grace period, its active service data is deleted. A final backup
+    remains recoverable for 30 days; immutable copies may remain until their
+    retention locks expire. No API or MCP tool reaches that final backup:
+    recovery from it goes through the panel's Former sites page or support.
 
-    Best practice: create a snapshot before decommissioning.
+    Best practice: download a backup you keep yourself before decommissioning
+    (CLI: bh backups download).
 
     Requires: API key with admin scope.
 
@@ -1035,8 +1220,8 @@ def get_billing_portal(flow: str = "") -> dict:
 
 
 @mcp.tool()
-def rotate_key(key_id: str) -> dict:
-    """Atomically rotate an API key. Old key is immediately invalidated.
+def rotate_key(key_id: str, grace_minutes: int = 0) -> dict:
+    """Rotate an API key, optionally keeping the old key valid for up to 1,440 minutes.
 
     Creates a new key with the same name, scopes, and rate limits.
     The new key is returned once — store it immediately.
@@ -1050,18 +1235,23 @@ def rotate_key(key_id: str) -> dict:
         {"api_key": "bh_...", "key_id": "uuid", "prefix": "bh_...",
          "scopes": ["read", "write"], "message": "Key rotated. Store securely."}
 
-    Note: The old key stops working immediately. Update BOREALHOST_API_KEY
-    right away.
+    Expiry and all restrictions are preserved. Without a grace period the old
+    key stops working immediately.
     """
-    return api_client.rotate_key(key_id)
+    return api_client.rotate_key(key_id, grace_minutes=grace_minutes)
 
 
 @mcp.tool()
-def create_api_key(name: str, scopes: str = "read", site_slug: str = "") -> dict:
+def create_api_key(name: str, scopes: str = "read", site_slug: str = "",
+                   email_domains: list[str] | None = None, expires_at: str | None = None,
+                   ip_allowlist: list[str] | None = None) -> dict:
     """Create a new API key with specified scopes.
 
     Cannot create keys with higher scopes than the current key.
     Site-scoped keys restrict access to a single site.
+    email_domains restricts the key to email tools on the named domains; use
+    email:read, email:write and optionally email:signon scopes. expires_at is
+    an ISO timestamp; ip_allowlist accepts IP addresses and CIDR networks.
 
     Requires: API key with write scope.
 
@@ -1082,7 +1272,8 @@ def create_api_key(name: str, scopes: str = "read", site_slug: str = "") -> dict
         FORBIDDEN: Cannot create keys with higher scopes than current key
     """
     scope_list = [s.strip() for s in scopes.split(',') if s.strip()]
-    return api_client.create_api_key(name, scope_list, site_slug=site_slug or None)
+    return api_client.create_api_key(name, scope_list, site_slug=site_slug or None,
+        email_domains=email_domains, expires_at=expires_at, ip_allowlist=ip_allowlist)
 
 
 @mcp.tool()
@@ -1705,6 +1896,9 @@ def execute_query(slug: str, database: str, query: str) -> dict:
     Errors:
         READ_ONLY: Not a single bounded read. The error text carries the
             explanation and names the operation to use instead.
+        CONSOLE_UNAVAILABLE: The site's database server is shared with other
+            sites (or this key/role reaches only some of them), so no free-form
+            read is run there at all. Use the typed tools above.
     """
     return api_client.execute_query(slug, database, query)
 
@@ -2162,8 +2356,9 @@ def search_domain(domain: str) -> dict:
 
     Returns:
         {"domain": "example.com", "available": true,
-         "price": {"amount": 15.99, "currency": "CAD", "period": "1 year"},
-         "premium": false}
+         "registration_estimate_cad": "15.99", "currency": "CAD",
+         "price_cad_includes_privacy": false, "total_cad": null,
+         "quote_required": true}
 
     Note: .ca domains require ca_legal_type when registering.
     """
@@ -2189,15 +2384,27 @@ def register_domain(
     forward_url: str = "",
     forward_type: str = "301",
     forward_include_path: bool = True,
+    whois_privacy: bool | None = None,
+    quote_only: bool = True,
+    quote_token: str = "",
 ) -> dict:
     """Register a new domain with WHOIS contact info and Stripe billing.
 
-    The domain cost is charged to the user's active subscription.
-    Free domain if plan includes free_domain_annual + annual billing + first domain.
+    First request a quote (quote_only=True), present registration_cad,
+    privacy_cad, total_cad, term and privacy choice, and obtain customer consent.
+    Then repeat the same input with quote_only=False and the quote_token.
+    Never automatically accept a replacement token after a price change.
+    Included annual registration covers registration only; selected privacy
+    uses the same BoC daily USD/CAD rate, rounded to CAD cents, no markup.
+    Registration/renewal convert their actual operation-specific USD cost first,
+    then apply 10% and round up to CAD .95. Rates older than four days refuse.
 
     Requires: API key with write scope.
 
     Args:
+        whois_privacy: Explicit privacy choice; defaults selected only for supported paid TLDs.
+        quote_only: True returns a quote without registration or payment.
+        quote_token: Signed five-minute quote accepted by the customer.
         domain: Full domain name (e.g. "example.ca", "mybusiness.com")
         first_name: Registrant first name
         last_name: Registrant last name
@@ -2223,8 +2430,8 @@ def register_domain(
         forward_type: "301" permanent (default) or "302" temporary
         forward_include_path: Append the visitor's path to the target (default: True)
         ca_legal_type: Required for .ca domains. CIRA legal types:
-                       "CCO" (Canadian citizen), "RES" (permanent resident),
-                       "CCT" (corporation), "GOV" (government), "EDU" (education),
+                       "CCT" (Canadian citizen), "RES" (permanent resident),
+                       "CCO" (corporation), "GOV" (government), "EDU" (education),
                        "ASS" (association), "HOP" (hospital), "PRT" (partnership),
                        "TDM" (trademark), "TRD" (trade union), "PLT" (political party),
                        "LAM" (library/archive/museum), "MAJ" (Her Majesty),
@@ -2232,8 +2439,12 @@ def register_domain(
                        "LGR" (legal representative)
 
     Returns:
-        {"domain": "example.ca", "status": "registered",
-         "expires_at": "iso8601", "message": "Domain registered successfully"}
+        Quote request: {"quote": {"registration_cad": "...",
+          "privacy_cad": "...", "total_cad": "...", "currency": "CAD",
+          "period": 1, "whois_privacy": false, "expires_at": "iso8601"},
+          "quote_token": "...", "privacy_explanation": "..."}
+        Purchase: {"name": "example.ca", "status": "registered",
+          "last_pricing_quote": {...}, ...}
 
     Errors:
         VALIDATION_ERROR: Missing required fields, invalid phone format,
@@ -2259,6 +2470,8 @@ def register_domain(
         forward_url=forward_url or None,
         forward_type=forward_type or None,
         forward_include_path=forward_include_path,
+        whois_privacy=whois_privacy, quote_only=quote_only,
+        quote_token=quote_token or None,
     )
 
 
@@ -2310,10 +2523,10 @@ def add_subdomain(domain_name: str, subdomain: str) -> dict:
     then configures the nginx vhost and SSL certificate on that server.
     The domain must already be linked to a site (see link_domain).
 
-    Idempotent: if the DNS record already exists and points at the site's
-    server, the nginx/SSL steps are (re)applied — safe to re-call, e.g. to
-    retry SSL after DNS propagation. May take up to 3 minutes when a
-    certificate is issued.
+    Idempotent: every call confirms or repairs DNS at the provider, preserving
+    other records, then retries routing/SSL. No manual DNS cache sync is needed.
+    Check ssl_pending before treating the hostname as TLS-ready. May take up
+    to 3 minutes when a certificate is issued.
 
     Requires: API key with write scope.
 
@@ -2533,9 +2746,9 @@ def domain_settings(domain_name: str, auto_renew: bool = None, whois_privacy: bo
 
     Args:
         domain_name: Full domain name (e.g. "example.com")
-        auto_renew: Enable/disable automatic renewal
-        whois_privacy: Enable/disable WHOIS privacy protection
-        locked: Enable/disable registrar lock (prevents unauthorized transfers)
+        auto_renew: Optional bool enabling/disabling automatic renewal
+        whois_privacy: Optional bool. False disables saved proxy service. Paid activation via True is refused; request an activation quote through Support.
+        locked: Optional bool enabling/disabling registrar lock (prevents unauthorized transfers)
 
     Returns:
         {"success": true, "domain": "example.com",
@@ -2545,6 +2758,23 @@ def domain_settings(domain_name: str, auto_renew: bool = None, whois_privacy: bo
         NOT_FOUND: Domain not found or not owned by account
     """
     return api_client.domain_settings(domain_name, auto_renew, whois_privacy, locked)
+
+
+@mcp.tool()
+def resend_registrant_verification(domain_name: str) -> dict:
+    """Request OpenSRS verification email to its existing owner contact.
+
+    Requires a write-scope API key and an owned registered/transferred domain.
+    Call only when the customer requests a resend. No recipient override.
+    Returns domain, send_acknowledged, inbox_delivery_confirmed (always false),
+    registrant_verified, and the refreshed registrant_verification snapshot.
+    A send acknowledgement confirms neither inbox delivery nor verification;
+    status can remain unknown if the subsequent status refresh fails.
+    PROVIDER_REFUSED (502) means no email should be assumed sent. CONFLICT (409)
+    means another resend is in progress; RATE_LIMITED (429) has Retry-After 3600.
+    Never automatically retry a refused, busy or throttled resend.
+    """
+    return api_client.registrant_verification_resend(domain_name)
 
 
 @mcp.tool()
@@ -2561,7 +2791,10 @@ def list_domain_dns(domain_name: str) -> list:
 
     Returns:
         [{"id": "record-id", "type": "A", "subdomain": "www",
-          "value": "1.2.3.4", "ttl": 3600}]
+          "value": "1.2.3.4"}]
+
+    The DNS provider manages the effective TTL and does not expose a
+    per-record value through this service.
 
     Errors:
         NOT_FOUND: Domain not found or not owned by account
@@ -2570,7 +2803,7 @@ def list_domain_dns(domain_name: str) -> list:
 
 
 @mcp.tool()
-def add_domain_dns(domain_name: str, record_type: str, value: str, subdomain: str = "", ttl: int = 3600, priority: int = None) -> dict:
+def add_domain_dns(domain_name: str, record_type: str, value: str, subdomain: str = "", priority: int = None, weight: int = None, port: int = None) -> dict:
     """Add a DNS record to a domain.
 
     Requires: API key with write scope.
@@ -2580,18 +2813,23 @@ def add_domain_dns(domain_name: str, record_type: str, value: str, subdomain: st
         record_type: "A", "AAAA", "CNAME", "MX", "TXT", or "SRV"
         value: Record value (e.g. "1.2.3.4" for A, "mail.example.com" for MX)
         subdomain: Subdomain part (e.g. "www", "mail"). Empty for apex domain.
-        ttl: Time to live in seconds (default: 3600)
-        priority: MX priority (required for MX records)
+        priority: MX or SRV priority (required for MX/SRV records).
+        weight: SRV weight, including zero.
+        port: SRV service port, including zero.
+
+        The DNS provider manages the effective TTL and does not expose a
+        per-record value through this service.
 
     Returns:
         {"success": true, "record": {"id": "...", "type": "A",
-         "subdomain": "www", "value": "1.2.3.4", "ttl": 3600}}
+         "subdomain": "www", "value": "1.2.3.4"}}
 
     Errors:
         VALIDATION_ERROR: Missing value, invalid record type
         NOT_FOUND: Domain not found
     """
-    return api_client.add_domain_dns(domain_name, record_type, value, subdomain, ttl, priority)
+    return api_client.add_domain_dns(
+        domain_name, record_type, value, subdomain, priority, weight=weight, port=port)
 
 
 @mcp.tool()
@@ -3104,8 +3342,10 @@ def create_support_ticket(subject: str, message: str, category: str = "",
     """Open a support ticket with the BorealHost team.
 
     Use this to escalate platform-side problems you cannot fix with the
-    available tools (billing issues, infrastructure faults, API bugs).
-    A human answers every ticket — poll get_support_ticket for updates.
+    available tools (billing issues, infrastructure faults, API bugs), and
+    for operator-assisted work such as a whole restore of a backup.
+    A human answers every ticket, weekdays 09:00-17:00 America/Toronto, with a
+    first reply within one business day — poll get_support_ticket for updates.
 
     Requires: API key with write scope.
 
@@ -3343,6 +3583,170 @@ def upload_ssl_cert(slug: str, domain: str, fullchain_pem: str,
 # ── Business email ──
 
 @mcp.tool()
+def rotate_email_key(grace_minutes: int = 60) -> dict:
+    """Rotate the current email-only key with overlap, preserving scope and expiry."""
+    return api_client.rotate_email_key(grace_minutes)
+
+@mcp.tool()
+def enable_email_domain(domain: str, site_slug: str = '', mailbox_limit: int = 2000,
+                        alias_limit: int = 50000, dmarc_reporting_address: str = '',
+                        configure_dns: bool = True, actor: str = '', reason: str = '') -> dict:
+    """Enable an independent email domain; preserve all other email domains.
+
+    Requires a verified owned domain and email:write scope. site_slug selects
+    billing when ambiguous. Defaults request 2,000 users and 50,000 aliases.
+    """
+    return api_client.enable_email_domain(domain, site_slug or None,
+        mailbox_limit=mailbox_limit, alias_limit=alias_limit,
+        dmarc_reporting_address=dmarc_reporting_address, configure_dns=configure_dns,
+        actor=actor, reason=reason)
+
+
+@mcp.tool()
+def list_email_domains(cursor: str = '', limit: int = 100) -> dict:
+    """List email domains visible to this key, with cluster connection settings."""
+    return api_client.list_email_domains(cursor or None, limit)
+
+
+@mcp.tool()
+def get_email_domain(domain: str) -> dict:
+    """Read effective OpenSRS limits, counts, connections and public DNS health."""
+    return api_client.get_email_domain(domain)
+
+
+@mcp.tool()
+def update_email_domain(domain: str, settings: dict, actor: str = '', reason: str = '') -> dict:
+    """Set mailbox_limit, alias_limit, quota_gb, smtp_sent_limit, services or language."""
+    return api_client.update_email_domain(domain, **{**settings, 'actor': actor, 'reason': reason})
+
+
+@mcp.tool()
+def configure_email_dns(domain: str, dmarc_reporting_address: str = '', actor: str = '', reason: str = '') -> dict:
+    """Configure OpenSRS DKIM and merge email DNS, preserving other senders and subdomains."""
+    return api_client.configure_email_dns(domain, dmarc_reporting_address or None, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def disable_email_domain(domain: str, actor: str = '', reason: str = '') -> dict:
+    """Disable an empty email domain; refuses active or recoverable accounts."""
+    return api_client.disable_email_domain(domain, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def list_mailboxes(domain: str, cursor: str = '', limit: int = 100, label: str | None = None) -> dict:
+    """Page through a domain's mailboxes, optionally filtering by organisation label."""
+    return api_client.list_mailboxes(domain, cursor or None, limit, label)
+
+
+@mcp.tool()
+def get_mailbox(email: str) -> dict:
+    """Inspect usage, services, aliases count, forwarding/Sieve, autoresponder and label."""
+    return api_client.get_mailbox(email)
+
+
+@mcp.tool()
+def create_email_mailbox(domain: str, local_part: str, display_name: str = '',
+                         password: str = '', quota_gb: int = 5, label: str = '',
+                         smtp_sent_limit: int | None = None, idempotency_key: str = '',
+                         actor: str = '', reason: str = '') -> dict:
+    """Create a domain-addressed billable mailbox. Password returned once; retries omit it."""
+    values = dict(display_name=display_name, password=password, quota_gb=quota_gb,
+                  label=label, actor=actor, reason=reason)
+    if smtp_sent_limit is not None:
+        values['smtp_sent_limit'] = smtp_sent_limit
+    return api_client.create_email_mailbox(domain, local_part, idempotency_key=idempotency_key or None, **values)
+
+
+@mcp.tool()
+def update_mailbox(email: str, settings: dict, actor: str = '', reason: str = '') -> dict:
+    """Set display_name, quota_gb, smtp_sent_limit, label, services or suspended.
+
+    Suspension disables client access and outbound SMTP while preserving receipt.
+    """
+    return api_client.update_mailbox(email, **{**settings, 'actor': actor, 'reason': reason})
+
+
+@mcp.tool()
+def delete_email_mailbox(email: str, confirm: str, actor: str = '', reason: str = '') -> dict:
+    """Soft-delete a mailbox. confirm must equal email. Provider recovery window: 30 days."""
+    return api_client.delete_email_mailbox(email, confirm, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def restore_mailbox(email: str, actor: str = '', reason: str = '') -> dict:
+    """Restore a uniquely identifiable soft-deleted mailbox under its original address."""
+    return api_client.restore_mailbox(email, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def reset_email_mailbox_password(email: str, new_password: str = '', actor: str = '', reason: str = '') -> dict:
+    """Reset password and terminate IMAP/POP sessions. Requires email:signon."""
+    return api_client.reset_email_mailbox_password(email, new_password or None, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def logout_mailbox_sessions(email: str, actor: str = '', reason: str = '') -> dict:
+    """Terminate established IMAP and POP sessions through OpenSRS logout_user."""
+    return api_client.logout_mailbox_sessions(email, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def clear_mailbox_forwarding(email: str, clear_all_filters: bool = False, actor: str = '', reason: str = '') -> dict:
+    """Clear forwarding; when Sieve exists, requires explicit clear_all_filters=true."""
+    return api_client.clear_mailbox_forwarding(email, clear_all_filters, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def create_mailbox_token(email: str, duration_minutes: int = 60, actor: str = '', reason: str = '') -> dict:
+    """Issue a temporary mail-services token with no OMA access. Requires email:signon.
+
+    Use 60, 120, ... 1440 minutes. OpenSRS rejects fractional hours; no rounding up.
+    """
+    return api_client.create_mailbox_token(email, duration_minutes, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def get_email_webmail_url(email: str, language: str = 'fr', actor: str = '', reason: str = '') -> dict:
+    """Issue a one-use BorealHost link expiring in 60 seconds. Redemption mints provider SSO. Requires email:signon."""
+    return api_client.get_email_webmail_url(email, language, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def find_address(address: str) -> dict:
+    """Look up mailbox/alias/forward/free in an authorized email domain."""
+    return api_client.find_address(address)
+
+
+@mcp.tool()
+def list_mailbox_aliases(email: str, cursor: str = '', limit: int = 100) -> dict:
+    """List a mailbox's aliases with pagination."""
+    return api_client.list_mailbox_aliases(email, cursor or None, limit)
+
+
+@mcp.tool()
+def add_mailbox_alias(email: str, alias: str, actor: str = '', reason: str = '') -> dict:
+    """Add an alias on the same domain, preserving existing aliases."""
+    return api_client.add_mailbox_alias(email, alias, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def remove_mailbox_alias(email: str, alias: str, actor: str = '', reason: str = '') -> dict:
+    """Remove one alias, preserving the mailbox and other aliases."""
+    return api_client.remove_mailbox_alias(email, alias, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def set_mailbox_aliases(email: str, aliases: list[str], actor: str = '', reason: str = '') -> dict:
+    """Replace the complete alias list idempotently (maximum 2,000)."""
+    return api_client.set_mailbox_aliases(email, aliases, actor=actor, reason=reason)
+
+
+@mcp.tool()
+def list_email_audit(domain: str, since: str = '', email: str = '', cursor: str = '', limit: int = 100) -> dict:
+    """List email API mutation/credential issuance attempts, actor, reason and outcome."""
+    return api_client.list_email_audit(domain, since or None, email or None, cursor or None, limit)
+
+@mcp.tool()
 def get_email_status(slug: str) -> dict:
     """Email addon status and mailboxes for a site.
 
@@ -3543,9 +3947,28 @@ from . import prompts as _prompts  # noqa: E402
 _prompts.register(mcp)
 
 
-def main():
-    """Run the MCP server."""
-    mcp.run(transport="streamable-http")
+def main(argv=None):
+    """Run the MCP server.
+
+    `borealhost-mcp` serves streamable HTTP on 127.0.0.1:8100 by default;
+    `borealhost-mcp --transport stdio` (or BOREALHOST_MCP_TRANSPORT=stdio) is
+    what an MCP client that launches the server as a command needs.
+    """
+    parser = argparse.ArgumentParser(prog="borealhost-mcp")
+    parser.add_argument(
+        "--transport", choices=("streamable-http", "stdio"),
+        default=os.environ.get("BOREALHOST_MCP_TRANSPORT", "").strip() or "streamable-http")
+    args = parser.parse_args(argv)
+
+    # Declared BEFORE serving: on HTTP, a tool call with no MCP session must fail
+    # closed rather than fall back to a process-wide client (keyed_client).
+    api_client.configure("stdio" if args.transport == "stdio" else "http")
+    if (args.transport != "stdio" and not _is_loopback(mcp.settings.host)
+            and os.environ.get("BOREALHOST_API_KEY")):
+        print(f"borealhost-mcp: WARNING: serving on {mcp.settings.host}:{mcp.settings.port} "
+              "with BOREALHOST_API_KEY set: every client that can reach this port acts "
+              "as that key unless it sends its own.", file=sys.stderr)
+    mcp.run(transport=args.transport)
 
 
 if __name__ == "__main__":

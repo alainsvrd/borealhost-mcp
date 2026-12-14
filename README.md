@@ -29,19 +29,56 @@ No installation needed. Connect directly to the hosted server:
 pip install borealhost-mcp
 ```
 
-Then run:
+## 0.4.5 release notes (unpublished candidate)
+
+Everything since 0.4.2 (0.4.3 and 0.4.4 were never published). Requires
+`borealhost-sdk>=0.5.5`; the MCP 1.x bound is unchanged.
+
+- **API keys are per session on HTTP.** On the streamable-HTTP transport each
+  MCP session gets its own client: the key from that session's `set_api_key`,
+  else the request's `Bearer bh_` header, else `BOREALHOST_API_KEY`. Earlier
+  versions stored a key process-wide, so one session could act with another's
+  key. The HTTP server binds `127.0.0.1:8100` by default; `--transport stdio`
+  is available, and `BOREALHOST_MCP_HOST` / `BOREALHOST_MCP_PORT` /
+  `BOREALHOST_MCP_TRANSPORT` configure it.
+- **Hosted email tools** (24): email domains, DNS, mailboxes, aliases,
+  credentials, webmail links, address lookup, audit log and email-key rotation.
+- **Backup recovery:** `browse_backup`, `recover_backup_files`,
+  `get_file_recovery`, `recover_backup_database`, `get_database_recovery`.
+  Whole restores onto the same site are refused with `RESTORE_OPERATOR_ASSISTED`
+  (added to the error catalog). Snapshot tool descriptions now say snapshots
+  are whole-container, VPS-only and stored in B2, not on local disk.
+- **Disk grow:** `get_disk`, `preview_disk_change`, `change_disk`.
+- **Domains and DNS:** `register_domain` quotes before registering
+  (`quote_only`, `quote_token`, explicit `whois_privacy`);
+  `resend_registrant_verification(domain_name)` (a send acknowledgement proves
+  neither delivery nor verification); DNS tools drop `ttl` and accept SRV
+  `weight`/`port`.
+- **Backup downloads** (from 0.4.3): requires an SDK that waits on the `202`
+  export response instead of saving it as the archive.
+- **Removed:** the anonymous `register()` tool.
+
+## 0.4.3 release notes
+
+The local server now requires `borealhost-sdk>=0.5.3` (and continues to require
+MCP 1.x). Older SDKs can mistake a pending backup-export `202` response for the
+downloaded file. Binary backup downloads remain a CLI operation: use
+`bh backups download --max-wait SECONDS` for timeout control and progress.
+
+Then run (streamable HTTP on `127.0.0.1:8100`, loopback only):
 
 ```bash
 borealhost-mcp
 ```
 
-Or add to your MCP client config:
+Or let your MCP client launch it over stdio:
 
 ```json
 {
   "mcpServers": {
     "borealhost": {
-      "command": "borealhost-mcp"
+      "command": "borealhost-mcp",
+      "args": ["--transport", "stdio"]
     }
   }
 }
@@ -52,14 +89,16 @@ Or add to your MCP client config:
 | Variable | Description |
 |----------|-------------|
 | `BOREALHOST_BASE_URL` | API base URL (default: `https://borealhost.ai`) |
-| `BOREALHOST_API_KEY` | Pre-configured API key (optional — you can also call `register()` or `set_api_key()` at runtime) |
+| `BOREALHOST_API_KEY` | Pre-configured API key (optional — you can also call `set_api_key()` at runtime) |
+| `BOREALHOST_MCP_TRANSPORT` | `streamable-http` (default) or `stdio`; same as `--transport` |
+| `BOREALHOST_MCP_HOST` | HTTP bind address (default `127.0.0.1`). Binding a non-loopback address with `BOREALHOST_API_KEY` set lets anyone who reaches the port act as that key |
+| `BOREALHOST_MCP_PORT` | HTTP port (default `8100`) |
 
 ## What Can It Do?
 
 BorealHost MCP exposes **47 tools** across the full hosting lifecycle:
 
 ### Authentication & Identity
-- `register` — Create an agent account and get an API key (no auth needed)
 - `set_api_key` — Activate an existing key for the session
 - `whoami` — Verify your key and check account info
 - `request_api_key` / `claim_api_key` — Challenge-response auth for on-site agents
@@ -83,11 +122,15 @@ BorealHost MCP exposes **47 tools** across the full hosting lifecycle:
 - `list_files` / `read_file` / `write_file` / `upload_file` / `delete_file` — Full filesystem access
 
 ### Snapshots & Backups
-- `list_snapshots` / `create_snapshot` / `delete_snapshot` / `rollback_snapshot` — Local snapshots
-- `create_b2_snapshot` — Cloud-backed snapshots (Backblaze B2)
+- `list_snapshots` / `create_snapshot` / `delete_snapshot` — Whole-container VPS snapshots streamed to B2 cloud storage (the container stops briefly while one is taken)
+- `create_b2_snapshot` — Alias of `create_snapshot`, kept for existing callers
+- `rollback_snapshot` — Roll the whole container back to a snapshot: operator-assisted, refused with 409 `RESTORE_OPERATOR_ASSISTED`
 - `schedule_snapshot` / `cancel_scheduled_snapshot` — Scheduled snapshots
-- `get_snapshot_usage` — Check quota
-- `list_backups` / `create_backup` / `restore_backup` — Automatic and manual backups
+- `get_snapshot_usage` — Snapshot count, limit and stored bytes
+- `list_backups` / `create_backup` — Nightly and manual backups
+- `browse_backup` / `recover_backup_files` / `get_file_recovery` — Recover missing files (create-missing only, never overwrites)
+- `recover_backup_database` / `get_database_recovery` — Recover one missing database
+- `restore_backup` — Whole in-place restore: operator-assisted, refused with `RESTORE_OPERATOR_ASSISTED` (409)
 
 ### Domains
 - `search_domain` — Check availability and pricing
@@ -132,9 +175,6 @@ The server exposes 5 MCP resources for structured reference data:
 ## Example Workflow
 
 ```
-Agent: register()
-→ {"api_key": "bh_...", "scopes": ["read", "write"]}
-
 Agent: list_plans()
 → [{"slug": "starter", "price_monthly": 9.99, ...}, ...]
 

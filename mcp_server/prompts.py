@@ -83,7 +83,7 @@ Follow these steps:
 2. **Configure DNS** (if I have a custom domain):
    - Call `manage_dns("{slug}", "create", "A", "", "{{ip}}")` for the apex domain.
    - Call `manage_dns("{slug}", "create", "CNAME", "www", "{{slug}}.borealhost.ai")` for www.
-   - If I need email: `manage_dns("{slug}", "create", "MX", "", "{{mail_server}}", ttl=3600)`.
+   - If I need email: `manage_dns("{slug}", "create", "MX", "", "{{mail_server}}")`.
    - If I need SPF: `manage_dns("{slug}", "create", "TXT", "", "v=spf1 include:... ~all")`.
 
 3. **Deploy**: Call `deploy("{slug}")` to trigger the initial deployment.
@@ -123,7 +123,7 @@ Common operations:
   `manage_dns("{slug}", "create", "CNAME", "www", "{slug}.borealhost.ai")`
 
 **Set up email (MX record)**:
-  `manage_dns("{slug}", "create", "MX", "", "mail.example.com", ttl=3600)`
+  `manage_dns("{slug}", "create", "MX", "", "mail.example.com")`
 
 **Add SPF for email delivery (TXT record)**:
   `manage_dns("{slug}", "create", "TXT", "", "v=spf1 include:_spf.google.com ~all")`
@@ -171,9 +171,9 @@ Ask me what DNS changes I need and I'll guide you through the right tool calls.
   - country (ISO code, default "CA")
 
 **Step 3 — For .ca domains**, also need `ca_legal_type`:
-  - "CCO" — Canadian citizen
+  - "CCT" — Canadian citizen
   - "RES" — Permanent resident
-  - "CCT" — Corporation (Canadian)
+  - "CCO" — Corporation (Canadian)
   - "GOV" — Government entity
   - "EDU" — Educational institution
   - "ASS" — Unincorporated association
@@ -189,7 +189,10 @@ Ask me what DNS changes I need and I'll guide you through the right tool calls.
   - "LGR" — Legal representative of a Canadian citizen or permanent resident
 
 **Step 4 — Register**:
-  Call `register_domain(domain, first_name, last_name, email, phone, address1, city, state, postal_code, country, period, ca_legal_type)`.
+  Call `register_domain` with the contact fields, term, explicit privacy choice and `quote_only=True`.
+  Present registration_cad, privacy_cad, total_cad, period and privacy choice.
+  After customer confirmation, repeat with the same input, `quote_only=False` and `quote_token`.
+  If the quote changes or expires, obtain fresh confirmation; never accept a new total automatically.
 
 **Step 5 — Verify**:
   Call `domain_detail(domain)` to confirm registration and check DNS status.
@@ -197,7 +200,8 @@ Ask me what DNS changes I need and I'll guide you through the right tool calls.
 **Pricing notes**:
   - Domain cost is charged to the active subscription.
   - Some plans include a free domain with annual billing (first domain only).
-  - Standard .ca domains are ~$15 CAD/year. Prices vary by TLD.
+  - Included registration does not include paid privacy. Prices are freshly quoted.
+  - CIRA gives .ca individuals CCT/RES free registry privacy by default; corporations CCO are public by default. No .ca paid proxy is purchased.
 """,
             ),
         )]

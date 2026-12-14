@@ -28,7 +28,6 @@ SDK_TO_MCP: dict[str, str] = {
     "set_site_type":           "set_site_type",
     "get_wallet":              "get_wallet",
     # Auth / identity
-    "register":                "register",
     "whoami":                  "whoami",
     "request_api_key":         "request_api_key",
     "claim_api_key":           "claim_api_key",
@@ -45,6 +44,9 @@ SDK_TO_MCP: dict[str, str] = {
     # Sites — lifecycle
     "get_site":                "get_site_status",         # rename: clarity
     "scale":                   "scale",
+    "get_disk":                "get_disk",
+    "preview_disk_change":     "preview_disk_change",
+    "change_disk":             "change_disk",
     "decommission":            "decommission",
     "get_metrics":             "get_metrics",
 
@@ -62,6 +64,11 @@ SDK_TO_MCP: dict[str, str] = {
     "list_backups":            "list_backups",
     "create_backup":           "create_backup",
     "restore_backup":          "restore_backup",
+    "browse_backup":           "browse_backup",
+    "recover_backup_files":    "recover_backup_files",
+    "get_file_recovery":       "get_file_recovery",
+    "recover_backup_database": "recover_backup_database",
+    "get_database_recovery":   "get_database_recovery",
     "get_backup_retention":    "get_backup_retention",
     "set_backup_retention":    "set_backup_retention",
     "delete_backup":           "delete_backup",
@@ -128,6 +135,7 @@ SDK_TO_MCP: dict[str, str] = {
     "get_domain_nginx_snippet": "get_site_nginx_snippet",     # rename: it is the site's proxy
     "set_domain_nginx_snippet": "set_site_nginx_snippet",     # rename: it is the site's proxy
     "set_domain_usage":        "set_domain_usage",
+    "registrant_verification_resend": "resend_registrant_verification",
     "domain_settings":         "domain_settings",
     "transfer_out_domain":     "transfer_out_domain",
     "enable_wildcard":         "enable_wildcard",
@@ -136,6 +144,30 @@ SDK_TO_MCP: dict[str, str] = {
     "upload_ssl_cert":         "upload_ssl_cert",
 
     # Business email
+    "rotate_email_key": "rotate_email_key",
+    "enable_email_domain": "enable_email_domain",
+    "list_email_domains": "list_email_domains",
+    "get_email_domain": "get_email_domain",
+    "update_email_domain": "update_email_domain",
+    "configure_email_dns": "configure_email_dns",
+    "disable_email_domain": "disable_email_domain",
+    "list_mailboxes": "list_mailboxes",
+    "get_mailbox": "get_mailbox",
+    "create_email_mailbox": "create_email_mailbox",
+    "update_mailbox": "update_mailbox",
+    "delete_email_mailbox": "delete_email_mailbox",
+    "restore_mailbox": "restore_mailbox",
+    "reset_email_mailbox_password": "reset_email_mailbox_password",
+    "logout_mailbox_sessions": "logout_mailbox_sessions",
+    "clear_mailbox_forwarding": "clear_mailbox_forwarding",
+    "create_mailbox_token": "create_mailbox_token",
+    "get_email_webmail_url": "get_email_webmail_url",
+    "find_address": "find_address",
+    "list_mailbox_aliases": "list_mailbox_aliases",
+    "add_mailbox_alias": "add_mailbox_alias",
+    "remove_mailbox_alias": "remove_mailbox_alias",
+    "set_mailbox_aliases": "set_mailbox_aliases",
+    "list_email_audit": "list_email_audit",
     "get_email_status":        "get_email_status",
     "setup_email":             "setup_email",
     "create_mailbox":          "create_mailbox",
@@ -254,7 +286,7 @@ SDK_TO_MCP: dict[str, str] = {
 # one-line reason. Otherwise validate() will fail.
 
 NOT_IN_MCP: dict[str, str] = {
-    "download_backup":   "streams a binary archive to a local file; meaningless over MCP — use the CLI (bh backups download)",
+    "download_backup":   "streams a binary archive to a local file, waiting while the archive is prepared; meaningless over MCP — use the CLI (bh backups download)",
     "create_site":       "misnamed: it reports what payment already provisioned and creates nothing. get_checkout_status returns the same state plus the API key",
     "get_plan":          "subsumed by list_plans which returns full detail",
     "list_sites":        "not a priority; agents can call whoami for account overview",
