@@ -43,6 +43,7 @@ SDK_TO_MCP: dict[str, str] = {
 
     # Sites — lifecycle
     "get_site":                "get_site_status",         # rename: clarity
+    "preview_scale":           "preview_scale",
     "scale":                   "scale",
     "get_disk":                "get_disk",
     "preview_disk_change":     "preview_disk_change",

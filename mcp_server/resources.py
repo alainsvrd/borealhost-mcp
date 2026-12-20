@@ -91,7 +91,7 @@ def register(mcp):
                 "level": 2,
                 "description": "Destructive operations — includes all read+write permissions",
                 "tools": [
-                    "scale", "preview_disk_change", "change_disk",
+                    "preview_scale", "scale", "preview_disk_change", "change_disk",
                     "decommission", "delete_account",
                 ],
             },

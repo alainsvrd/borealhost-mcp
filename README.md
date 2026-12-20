@@ -29,7 +29,17 @@ No installation needed. Connect directly to the hosted server:
 pip install borealhost-mcp
 ```
 
-## 0.4.5 release notes (unpublished candidate)
+## 0.5.0 release notes (unpublished candidate)
+
+Requires `borealhost-sdk>=0.6.0` (an older SDK has no `preview_scale`, and
+`naming.validate()` refuses to start without it).
+
+- **Plan change is quote, then confirm (breaking).** New read-only tool
+  `preview_scale(slug, new_plan, billing_period)` returns the amount, timing
+  and a 5-minute `quote`; `scale` now requires that `quote` and returns the
+  job, not a finished change. Tool count 188.
+
+## 0.4.5 release notes (published)
 
 Everything since 0.4.2 (0.4.3 and 0.4.4 were never published). Requires
 `borealhost-sdk>=0.5.5`; the MCP 1.x bound is unchanged.

@@ -21,11 +21,11 @@ class ReleaseMetadataTests(unittest.TestCase):
             if line.strip() and not line.startswith("#")
         }
 
-        self.assertEqual(project["version"], "0.4.5")
+        self.assertEqual(project["version"], "0.5.0")
         self.assertEqual(server["version"], project["version"])
         self.assertEqual(server["packages"][0]["version"], project["version"])
-        self.assertIn("borealhost-sdk>=0.5.5", project["dependencies"])
-        self.assertIn("borealhost-sdk>=0.5.5", requirements)
+        self.assertIn("borealhost-sdk>=0.6.0", project["dependencies"])
+        self.assertIn("borealhost-sdk>=0.6.0", requirements)
         self.assertIn("mcp[cli]>=1.2.0,<2", project["dependencies"])
         self.assertIn("mcp[cli]>=1.2.0,<2", requirements)
 

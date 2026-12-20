@@ -519,7 +519,11 @@ def get_wallet() -> dict:
     `can_spend: false` with a non-zero balance is normal and means this key has
     no budget allocated. That is not a bug: a key with no allowance may not
     spend the account's money, which is the whole reason allowances exist. Ask
-    the human to allocate one in the panel (Compte → Clés API).
+    the human to allocate one in the panel (Compte → Clés API). When
+    `spend_refusal` is set, no allowance helps: `read_only_key` means use an
+    account key with write scope; `key_unknown_to_vault` means the vault did not
+    issue this key, so pay by card. A site-scoped key cannot read the wallet at
+    all: it gets a 403 whose error carries `spend_refusal: site_scoped_key`.
 
     Read-only. Money goes in through a human — an agent able to top up its own
     budget does not have one.
@@ -863,6 +867,11 @@ def create_backup(slug: str) -> dict:
 
     The backup starts in the background. Poll list_backups() to check status.
 
+    On a server delivered in the last few minutes, its backup storage may still
+    be being prepared: the call then fails with BACKUP_STORAGE_PREPARING and a
+    "Retry after N seconds." hint. No backup was created and nothing is wrong:
+    wait that long and call create_backup() again (do not report a failure).
+
     Requires: API key with write scope.
 
     Args:
@@ -1030,26 +1039,72 @@ def get_metrics(slug: str, days: int = 7) -> dict:
 
 
 @mcp.tool()
-def scale(slug: str, new_plan: str) -> dict:
-    """Change a site's hosting plan (upgrade or downgrade).
+def preview_scale(slug: str, new_plan: str, billing_period: str = "") -> dict:
+    """Quote a change of a site's hosting plan. Changes and charges nothing.
 
-    Requires: API key with admin scope. Best practice: create a backup
-    (create_backup) — or, on a VPS, a snapshot — before downgrading.
+    Plan changes are self-serve within one range only: upgrades between Mon
+    Site plans, between Agence plans, and from VPS 1 to VPS 2; downgrades
+    between Mon Site plans. A downgrade that would shrink a server's disk
+    (Agence, VPS 2 to VPS 1) or a change to or from VPS 3 or above is refused
+    with a message saying our team does it; changing range means ordering the
+    new plan. Upgrades apply immediately and are charged now, prorated;
+    downgrades on an annual plan wait for renewal and charge nothing now.
+
+    Show amount_display and currency (and scheduled_for when timing is
+    "end_of_cycle") to the customer. Only after their explicit confirmation,
+    call scale() with the same new_plan and billing_period and the returned
+    quote. The quote expires after 5 minutes.
+
+    Requires: account-level API key with admin scope (a site-scoped key is
+    refused: a plan change charges the account's card).
 
     Args:
         slug: Site identifier
-        new_plan: Target plan slug (e.g. "site_pro", "site_managed").
-                  Call list_plans() to see available plans.
+        new_plan: Target plan slug (list_plans())
+        billing_period: "monthly" or "annual"; empty keeps the current period
 
     Returns:
-        {"success": true, "old_plan": "site_starter", "new_plan": "site_pro",
-         "message": "Plan changed successfully"}
+        {"timing": "immediate" | "end_of_cycle", "mechanism": ...,
+         "amount_cents": int, "amount_display": str, "currency": str,
+         "scheduled_for": iso8601 | null, "quote": str, ...}
 
     Errors:
-        NOT_FOUND: Unknown slug
-        VALIDATION_ERROR: Invalid plan slug or same plan
+        VALIDATION_ERROR: not self-serve, same plan, or a downgrade gate
+        409: another plan or disk change is in progress (job_id)
     """
-    return api_client.scale(slug, new_plan)
+    return api_client.preview_scale(slug, new_plan, billing_period or None)
+
+
+@mcp.tool()
+def scale(slug: str, new_plan: str, quote: str, billing_period: str = "") -> dict:
+    """Confirm a plan change the customer accepted, using its preview quote.
+
+    Call preview_scale() first, show the amount, obtain explicit customer
+    confirmation, then pass its quote unchanged with the same new_plan and
+    billing_period. An immediate change charges exactly the quoted amount and
+    is applied in the background (the job status is returned, not a finished
+    change); an end_of_cycle change is scheduled and charges nothing now.
+    Repeating the same quote returns the same job and never charges twice.
+    Best practice: create a backup (create_backup) before a downgrade.
+
+    Requires: account-level API key with admin scope.
+
+    Args:
+        slug: Site identifier
+        new_plan: Same target plan used for the accepted preview
+        quote: Signed quote returned by preview_scale()
+        billing_period: Same period used for the preview; empty keeps the current one
+
+    Returns:
+        {"job_id": ..., "status": "pending" | "scheduled" | ..., "timing": ...,
+         "amount_cents": int, "currency": str, "scheduled_for": ..., "message": ...}
+
+    Errors:
+        VALIDATION_ERROR: missing, expired or changed quote (preview again), or
+                          a change that is not self-serve
+        409: another plan or disk change is in progress (job_id)
+    """
+    return api_client.scale(slug, new_plan, quote, billing_period or None)
 
 
 @mcp.tool()
@@ -1137,6 +1192,10 @@ def decommission(slug: str) -> dict:
 
     Errors:
         NOT_FOUND: Unknown slug
+        SUBSCRIPTION_RENEWING (409): The site's subscription still renews.
+            Nothing was scheduled. The account owner must first cancel the
+            subscription at period end (panel: Billing); billing then stops
+            at the end of the paid period and this call can be retried.
     """
     return api_client.decommission(slug)
 
@@ -3945,6 +4004,11 @@ _resources.register(mcp)
 
 from . import prompts as _prompts  # noqa: E402
 _prompts.register(mcp)
+
+# Last, after every tool exists: tell the host which tools read, add or destroy
+# (unlisted = destructive). See annotations.py.
+from . import annotations as _annotations  # noqa: E402
+_annotations.apply(mcp)
 
 
 def main(argv=None):

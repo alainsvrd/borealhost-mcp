@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "borealhost-mcp"
-version = "0.4.5"
+version = "0.5.0"
 description = "BorealHost.ai MCP server — agent-native web hosting tools"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,7 +19,7 @@ dependencies = [
     # somebody else's package will keep your code working. Lift this deliberately, when
     # the v2 migration is done, not by deleting the bound.
     "mcp[cli]>=1.2.0,<2",
-    "borealhost-sdk>=0.5.5",
+    "borealhost-sdk>=0.6.0",
 ]
 
 [project.scripts]
