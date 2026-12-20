@@ -38,6 +38,39 @@ mcp = FastMCP(
 )
 
 
+def _tool_unless_disabled(original_tool):
+    """mcp.tool(), except a tool whose SDK method the installed SDK lacks.
+
+    naming.validate() lists those in DISABLED_TOOLS (version mix). The tool is
+    still registered, with the same parameters, so an agent sees it and learns
+    why it cannot use it instead of hitting an AttributeError mid-call.
+    """
+    import functools
+
+    def tool(*args, **kwargs):
+        register = original_tool(*args, **kwargs)
+
+        def decorator(fn):
+            message = naming.DISABLED_TOOLS.get(kwargs.get("name") or fn.__name__)
+            if message is None:
+                return register(fn)
+
+            @functools.wraps(fn)
+            def unavailable(*_a, **_k):
+                return {"success": False, "error": message, "unavailable": True}
+
+            unavailable.__doc__ = f"[UNAVAILABLE] {message}\n\n{fn.__doc__ or ''}"
+            register(unavailable)
+            return fn
+
+        return decorator
+
+    return tool
+
+
+mcp.tool = _tool_unless_disabled(mcp.tool)
+
+
 def _is_loopback(host):
     if host == "localhost":
         return True

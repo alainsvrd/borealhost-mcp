@@ -6,14 +6,34 @@ module keeps both sides in lockstep.
 
 When the ``borealhost_sdk`` package grows a new ``Client.foo`` method, it MUST
 either be added to ``SDK_TO_MCP`` (exposed as a MCP tool) or to ``NOT_IN_MCP``
-(intentionally hidden). ``validate()`` is called at server import time —
-drift crashes the process fast instead of silently shipping a regression.
+(intentionally hidden). ``validate()`` is called at server import time.
+
+Version mix (2026-12-20). The SDK is a separate wheel with a floor pin, so a
+published MCP meets SDKs newer and older than the one it was built against.
+Import used to raise on any difference, so publishing a new SDK broke every
+installed MCP at start-up. Now, against the INSTALLED SDK:
+
+- an SDK method this MCP does not know → one warning on stderr; not exposed;
+- a tool mapped to an SDK method the installed SDK lacks → that one tool is
+  disabled (it answers with the SDK version it needs); the rest start.
+
+The monorepo stays strict: ``BOREALHOST_STRICT_SDK_COVERAGE=1`` (set by
+scripts/check_surface_coverage.py, the publish gate) or ``validate(strict=True)``
+(tests/test_sdk_version_mix.py) raises on any drift, as before.
 
 See ``/root/.claude/projects/-/memory/feedback_api_surface_sync.md`` for the
 full cross-surface protocol.
 """
 
+import os
+import sys
+
 from borealhost_sdk import Client
+
+# The SDK range this release is built and tested against. Keep it equal to the
+# borealhost-sdk pin in pyproject.toml / requirements.txt / server.json.
+SDK_REQUIREMENT = "borealhost-sdk>=0.6.0,<0.7"
+STRICT_ENV = "BOREALHOST_STRICT_SDK_COVERAGE"
 
 
 # ── The canonical map: SDK method name → MCP tool name ────────────────────
@@ -342,13 +362,35 @@ def _defined_tool_names() -> set:
     return names
 
 
-def validate() -> None:
-    """Raise AssertionError if SDK_TO_MCP / NOT_IN_MCP / Client drift.
+def _installed_sdk_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("borealhost-sdk")
+    except Exception:                                    # noqa: BLE001
+        return "unknown"
 
-    Called once at module-import time from server.py. Drift surfaces at
-    service start (systemctl start borealhost-mcp fails) instead of slipping
-    into a silent release.
+
+# Filled by validate(): what the installed SDK does not match.
+UNMAPPED_SDK_METHODS: set = set()      # SDK has it, this MCP does not expose it
+DISABLED_TOOLS: dict = {}              # tool name -> message (SDK lacks its method)
+
+
+def disabled_tool_message(tool: str, method: str) -> str:
+    return (f"The tool {tool!r} is unavailable: the installed borealhost-sdk "
+            f"{_installed_sdk_version()} has no Client.{method}. It needs "
+            f"{SDK_REQUIREMENT} — run `pip install -U \"{SDK_REQUIREMENT}\"`.")
+
+
+def validate(strict: bool | None = None) -> None:
+    """Compare SDK_TO_MCP / NOT_IN_MCP with the installed SDK's Client.
+
+    strict (or BOREALHOST_STRICT_SDK_COVERAGE=1): any drift raises
+    AssertionError — the monorepo and publish-gate contract.
+    Otherwise only this package's own inconsistencies raise (they cannot come
+    from a version mix); SDK differences warn once or disable one tool.
     """
+    if strict is None:
+        strict = os.environ.get(STRICT_ENV, "").strip() not in ("", "0")
     sdk_methods = {m for m in dir(Client)
                    if not m.startswith("_")
                    and callable(getattr(Client, m))
@@ -357,37 +399,19 @@ def validate() -> None:
     mapped = set(SDK_TO_MCP.keys())
     excluded = set(NOT_IN_MCP.keys())
 
-    # 1. Every SDK method must be either mapped or excluded
-    orphan_sdk = sdk_methods - mapped - excluded
-    assert not orphan_sdk, (
-        f"SDK methods not in SDK_TO_MCP or NOT_IN_MCP: {sorted(orphan_sdk)}. "
-        f"Add to mcp/mcp_server/naming.py."
-    )
-
-    # 2. No SDK method can be in BOTH
+    # Package-internal consistency: always strict.
+    # No SDK method can be in BOTH
     double = mapped & excluded
     assert not double, f"SDK methods in both SDK_TO_MCP and NOT_IN_MCP: {sorted(double)}"
 
-    # 3. NOT_IN_MCP entries must reference real SDK methods
-    fake_excluded = excluded - sdk_methods
-    assert not fake_excluded, (
-        f"NOT_IN_MCP entries that don't exist on Client: {sorted(fake_excluded)}"
-    )
-
-    # 4. SDK_TO_MCP keys must reference real SDK methods
-    fake_mapped = mapped - sdk_methods
-    assert not fake_mapped, (
-        f"SDK_TO_MCP keys that don't exist on Client: {sorted(fake_mapped)}"
-    )
-
-    # 5. MCP tool names must be unique
+    # MCP tool names must be unique
     tool_names = list(SDK_TO_MCP.values())
     dupes = {t for t in tool_names if tool_names.count(t) > 1}
     assert not dupes, f"Duplicate MCP tool names in SDK_TO_MCP: {sorted(dupes)}"
 
-    # 6. Every mapped tool name must actually be defined in server.py.
-    #    Checks 1-5 only compare this file against the SDK, so a name could be
-    #    promised here with no function behind it and nothing would notice —
+    # Every mapped tool name must actually be defined in server.py.
+    #    The other checks only compare this file against the SDK, so a name could
+    #    be promised here with no function behind it and nothing would notice —
     #    delete_subdomain sat that way until 2026-08-25. The registry is what an
     #    agent is told exists; a name in it that resolves to nothing is a tool
     #    the agent will try to call and cannot.
@@ -398,6 +422,38 @@ def validate() -> None:
             f"to NOT_IN_MCP."
         )
 
+    # Against the installed SDK.
+    orphan_sdk = sdk_methods - mapped - excluded        # newer SDK
+    fake_excluded = excluded - sdk_methods              # older SDK, hidden anyway
+    fake_mapped = mapped - sdk_methods                  # older SDK, tool has no method
+    if strict:
+        assert not orphan_sdk, (
+            f"SDK methods not in SDK_TO_MCP or NOT_IN_MCP: {sorted(orphan_sdk)}. "
+            f"Add to mcp/mcp_server/naming.py."
+        )
+        assert not fake_excluded, (
+            f"NOT_IN_MCP entries that don't exist on Client: {sorted(fake_excluded)}"
+        )
+        assert not fake_mapped, (
+            f"SDK_TO_MCP keys that don't exist on Client: {sorted(fake_mapped)}"
+        )
 
-# Validate at import time — fail fast, fail loud.
+    UNMAPPED_SDK_METHODS.clear()
+    UNMAPPED_SDK_METHODS.update(orphan_sdk)
+    DISABLED_TOOLS.clear()
+    DISABLED_TOOLS.update({SDK_TO_MCP[m]: disabled_tool_message(SDK_TO_MCP[m], m)
+                           for m in fake_mapped})
+    if orphan_sdk:
+        print(f"borealhost-mcp: the installed borealhost-sdk {_installed_sdk_version()} "
+              f"has methods this server does not expose: {', '.join(sorted(orphan_sdk))}. "
+              f"Upgrade borealhost-mcp to use them.", file=sys.stderr)
+    if fake_mapped:
+        print(f"borealhost-mcp: {len(fake_mapped)} tool(s) disabled — the installed "
+              f"borealhost-sdk {_installed_sdk_version()} lacks their methods "
+              f"({', '.join(sorted(DISABLED_TOOLS))}). This server needs "
+              f"{SDK_REQUIREMENT}.", file=sys.stderr)
+
+
+# Validate at import time. Strict in the monorepo gate; tolerant of a version
+# mix in an installed release (see the module docstring).
 validate()

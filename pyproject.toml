@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "borealhost-mcp"
-version = "0.5.0"
+version = "0.5.1"
 description = "BorealHost.ai MCP server — agent-native web hosting tools"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,7 +19,11 @@ dependencies = [
     # somebody else's package will keep your code working. Lift this deliberately, when
     # the v2 migration is done, not by deleting the bound.
     "mcp[cli]>=1.2.0,<2",
-    "borealhost-sdk>=0.6.0",
+    # Ceiling: a minor SDK bump may add or change methods this server maps, so
+    # it is released together with a new MCP (scripts/publish.sh). The server
+    # also tolerates a mix at import (naming.validate), but the pin keeps a
+    # fresh install on the SDK line it was tested with.
+    "borealhost-sdk>=0.6.0,<0.7",
 ]
 
 [project.scripts]

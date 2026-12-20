@@ -29,7 +29,20 @@ No installation needed. Connect directly to the hosted server:
 pip install borealhost-mcp
 ```
 
-## 0.5.0 release notes (unpublished candidate)
+## 0.5.1 release notes (unpublished candidate)
+
+Requires `borealhost-sdk>=0.6.0,<0.7`. Same tools as 0.5.0.
+
+- **No more start-up crash on an SDK version mix.** 0.5.0 and earlier raised at
+  import when the installed SDK had a method this server did not map (any newer
+  SDK) or lacked one it did. Now an unknown SDK method is reported once on
+  stderr and not exposed; a tool whose method the installed SDK lacks is
+  disabled and answers `{"success": false, "unavailable": true, "error": ...}`
+  naming the SDK range it needs. The monorepo check stays strict
+  (`BOREALHOST_STRICT_SDK_COVERAGE=1`).
+- SDK pin gains a ceiling (`<0.7`): a minor SDK release ships with a new MCP.
+
+## 0.5.0 release notes (published)
 
 Requires `borealhost-sdk>=0.6.0` (an older SDK has no `preview_scale`, and
 `naming.validate()` refuses to start without it).

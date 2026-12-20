@@ -21,13 +21,29 @@ class ReleaseMetadataTests(unittest.TestCase):
             if line.strip() and not line.startswith("#")
         }
 
-        self.assertEqual(project["version"], "0.5.0")
+        self.assertEqual(project["version"], "0.5.1")
         self.assertEqual(server["version"], project["version"])
         self.assertEqual(server["packages"][0]["version"], project["version"])
-        self.assertIn("borealhost-sdk>=0.6.0", project["dependencies"])
-        self.assertIn("borealhost-sdk>=0.6.0", requirements)
+        self.assertIn("borealhost-sdk>=0.6.0,<0.7", project["dependencies"])
+        self.assertIn("borealhost-sdk>=0.6.0,<0.7", requirements)
         self.assertIn("mcp[cli]>=1.2.0,<2", project["dependencies"])
         self.assertIn("mcp[cli]>=1.2.0,<2", requirements)
+
+    def test_the_pin_and_the_runtime_message_name_one_sdk_range(self):
+        # naming.SDK_REQUIREMENT is what a disabled tool tells the agent to
+        # install; it must be the range pyproject actually pins.
+        project = tomllib.loads(
+            (_ROOT / "mcp" / "pyproject.toml").read_text()
+        )["project"]
+        src = (_ROOT / "mcp" / "mcp_server" / "naming.py").read_text()
+        pin = next(d for d in project["dependencies"] if d.startswith("borealhost-sdk"))
+        self.assertIn(f'SDK_REQUIREMENT = "{pin}"', src)
+        cli = tomllib.loads((_ROOT / "cli" / "pyproject.toml").read_text())["project"]
+        self.assertEqual(cli["version"], "0.5.10")
+        cli_pin = next(d for d in cli["dependencies"] if d.startswith("borealhost-sdk"))
+        self.assertEqual(cli_pin, pin, "MCP and CLI pin one SDK line")
+        cli_src = (_ROOT / "cli" / "borealhost_cli" / "coverage.py").read_text()
+        self.assertIn(f'SDK_REQUIREMENT = "{cli_pin}"', cli_src)
 
 
 if __name__ == "__main__":
