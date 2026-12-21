@@ -150,7 +150,7 @@ def register(mcp):
                 "description": "API key permission levels. Higher includes lower.",
             },
             "module_name": {
-                "values": ["chatbot", "seo", "translation", "content"],
+                "values": ["translate", "seo", "content"],
                 "description": "Available AI modules for toggle_module()",
             },
             "ssh_key_type": {

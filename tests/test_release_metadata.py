@@ -21,11 +21,11 @@ class ReleaseMetadataTests(unittest.TestCase):
             if line.strip() and not line.startswith("#")
         }
 
-        self.assertEqual(project["version"], "0.5.1")
+        self.assertEqual(project["version"], "0.6.0")
         self.assertEqual(server["version"], project["version"])
         self.assertEqual(server["packages"][0]["version"], project["version"])
-        self.assertIn("borealhost-sdk>=0.6.0,<0.7", project["dependencies"])
-        self.assertIn("borealhost-sdk>=0.6.0,<0.7", requirements)
+        self.assertIn("borealhost-sdk>=0.7.0,<0.8", project["dependencies"])
+        self.assertIn("borealhost-sdk>=0.7.0,<0.8", requirements)
         self.assertIn("mcp[cli]>=1.2.0,<2", project["dependencies"])
         self.assertIn("mcp[cli]>=1.2.0,<2", requirements)
 
@@ -39,7 +39,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         pin = next(d for d in project["dependencies"] if d.startswith("borealhost-sdk"))
         self.assertIn(f'SDK_REQUIREMENT = "{pin}"', src)
         cli = tomllib.loads((_ROOT / "cli" / "pyproject.toml").read_text())["project"]
-        self.assertEqual(cli["version"], "0.5.10")
+        self.assertEqual(cli["version"], "0.5.12")
         cli_pin = next(d for d in cli["dependencies"] if d.startswith("borealhost-sdk"))
         self.assertEqual(cli_pin, pin, "MCP and CLI pin one SDK line")
         cli_src = (_ROOT / "cli" / "borealhost_cli" / "coverage.py").read_text()

@@ -30,7 +30,7 @@ READ_ONLY = frozenset({
     'list_domain_dns', 'list_modules', 'list_compute_types', 'list_compute_images',
     'list_compute_instances', 'get_compute_instance', 'list_compute_volumes',
     'get_compute_volume', 'list_support_tickets', 'get_support_ticket',
-    'get_backup_retention', 'list_redirects', 'list_db_users', 'list_email_domains',
+    'get_backup_retention', 'get_backup_paths', 'list_redirects', 'list_db_users', 'list_email_domains',
     'get_email_domain', 'list_mailboxes', 'get_mailbox', 'find_address',
     'list_mailbox_aliases', 'list_email_audit', 'get_email_status', 'list_webhooks',
     'get_smtp_relay',

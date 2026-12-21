@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "borealhost-mcp"
-version = "0.5.1"
+version = "0.6.0"
 description = "BorealHost.ai MCP server — agent-native web hosting tools"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,7 +23,7 @@ dependencies = [
     # it is released together with a new MCP (scripts/publish.sh). The server
     # also tolerates a mix at import (naming.validate), but the pin keeps a
     # fresh install on the SDK line it was tested with.
-    "borealhost-sdk>=0.6.0,<0.7",
+    "borealhost-sdk>=0.7.0,<0.8",
 ]
 
 [project.scripts]

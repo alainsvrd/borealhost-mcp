@@ -3,7 +3,7 @@
   "name": "ai.borealhost/mcp",
   "title": "BorealHost",
   "description": "Agent-native web hosting — deploy sites, manage DNS, register domains, scale infrastructure",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "websiteUrl": "https://borealhost.ai",
   "repository": {
     "url": "https://github.com/alainsvrd/borealhost-mcp",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "borealhost-mcp",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

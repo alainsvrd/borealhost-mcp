@@ -324,6 +324,9 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
       Payment provisions the site; nothing else has to be called to create it.
     - "stripe_payment_method": Charges a Stripe PaymentMethod directly.
       Requires payment_method_id. On success, returns the API key immediately.
+    A plan delivered on a dedicated server ordered for it (vps_*) is sold ONLY
+    through "stripe_checkout": "stripe_payment_method" and "wallet" are refused
+    for it (VALIDATION_ERROR, reason "hosted_checkout_required"), nothing charged.
 
     Args:
         checkout_id: Checkout session ID
@@ -332,8 +335,8 @@ def complete_checkout(checkout_id: str, payment_method: str = "stripe_checkout",
             account's prepaid balance against THIS key's allowance. Check
             get_wallet() first: `spendable_cents` is what you may actually
             spend, and a wallet payment is refused for plans that order
-            dedicated hardware, which are authorised against a verified card
-            payment instead.
+            dedicated hardware (vps_*): those are authorised against a paid
+            Stripe Checkout session, so use "stripe_checkout" for them.
         payment_method_id: Stripe PaymentMethod ID (pm_...). Required only
                            for "stripe_payment_method".
 
@@ -2957,8 +2960,8 @@ def list_modules(slug: str) -> dict:
         slug: Site identifier
 
     Returns:
-        {"modules": {"chatbot": true, "seo": false, "translation": false,
-         "content": false}, "available": ["chatbot", "seo", "translation", "content"]}
+        {"modules": [{"name": "seo", "enabled": true}],
+         "available": ["translate", "seo", "content"]}
 
     Errors:
         NOT_FOUND: Unknown slug
@@ -2976,12 +2979,12 @@ def toggle_module(slug: str, module_name: str) -> dict:
 
     Args:
         slug: Site identifier
-        module_name: Module to toggle. Available modules:
-                     "chatbot" (AI chat widget), "seo" (SEO optimization),
-                     "translation" (content translation), "content" (AI content generation)
+        module_name: Module to toggle, one of the plan's "available" list
+                     from list_modules: "translate" (content translation),
+                     "seo" (SEO optimization), "content" (AI content generation)
 
     Returns:
-        {"module": "chatbot", "enabled": true, "message": "Module enabled"}
+        {"module": "seo", "enabled": true}
 
     Errors:
         NOT_FOUND: Unknown slug or module not in plan
@@ -2990,14 +2993,14 @@ def toggle_module(slug: str, module_name: str) -> dict:
     return api_client.toggle_module(slug, module_name)
 
 
-# ── On-demand compute (LeaseWeb Public Cloud, hourly, Canada) ──
+# ── On-demand compute (LeaseWeb Public Cloud, hourly, CAD) ──
 
 @mcp.tool()
 def list_compute_types() -> dict:
     """List on-demand compute instance types with hourly CAD prices.
 
-    On-demand instances are real cloud VMs in Canada (Montreal region),
-    billed per minute (1-hour minimum) post-paid onto your existing
+    On-demand instances are real cloud VMs in the region the response
+    names ("region"), billed per minute (1-hour minimum) post-paid onto your existing
     BorealHost subscription. Use them for short-lived extra compute
     (builds, batch jobs, experiments).
 
@@ -3031,7 +3034,7 @@ def launch_compute_instance(instance_type: str, image_id: str, name: str = "",
                             ssh_public_key: str = "", user_data: str = "",
                             root_disk_size: int = 0, storage_type: str = "CENTRAL",
                             max_lifetime_hours: int = 0) -> dict:
-    """Launch an on-demand hourly compute instance (Canada, CAD).
+    """Launch an on-demand hourly compute instance (billed in CAD).
 
     Billing starts at launch (per minute, 1-hour minimum) and runs until
     terminate_compute_instance — stopping does NOT stop the charge. Every
@@ -3161,7 +3164,7 @@ def list_compute_volumes() -> dict:
     """List your compute volumes — machines that survive instance termination.
 
     A volume is a whole machine (packages, drivers, services, users, data)
-    stored in Canada. Detaching destroys the instance but keeps the machine;
+    stored in the compute region. Detaching destroys the instance but keeps the machine;
     attaching restores it onto a fresh instance, optionally of a DIFFERENT
     type. That is how you move a workload from a small CPU box to a big GPU
     box without rebuilding it.
@@ -3482,6 +3485,38 @@ def get_backup_retention(slug: str) -> dict:
         {"site", "retention": {"keep_daily", "keep_weekly", "keep_monthly"}}
     """
     return api_client.get_backup_retention(slug)
+
+
+@mcp.tool()
+def get_backup_paths(slug: str) -> dict:
+    """What the nightly backup of a dedicated server (VPS) covers.
+
+    Requires: API key with read scope.
+
+    Returns:
+        {"site", "allowed", "default_paths", "extra_paths", "max_extra_paths",
+         "scheduled_paths" (what the server last accepted, or null),
+         "last_backup" ({"time", "paths", "skipped_paths"} or null)}
+    """
+    return api_client.get_backup_paths(slug)
+
+
+@mcp.tool()
+def set_backup_paths(slug: str, paths: list[str]) -> dict:
+    """Replace the extra folders the nightly backup of a dedicated server covers.
+
+    Give the FULL list ([] removes every extra path). Absolute paths, at most 20;
+    /, /proc, /sys, /dev, /run, /tmp and the platform's own state are refused.
+    The server's schedule is re-sent and the setting is stored only if the server
+    accepted it. Removing a path may require the owner's approval. A folder that
+    is missing at backup time is skipped with a warning, not a failed backup.
+
+    Requires: API key with write scope.
+
+    Returns:
+        the same shape as get_backup_paths, plus "applied"
+    """
+    return api_client.set_backup_paths(slug, paths)
 
 
 @mcp.tool()

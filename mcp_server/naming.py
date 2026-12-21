@@ -32,7 +32,7 @@ from borealhost_sdk import Client
 
 # The SDK range this release is built and tested against. Keep it equal to the
 # borealhost-sdk pin in pyproject.toml / requirements.txt / server.json.
-SDK_REQUIREMENT = "borealhost-sdk>=0.6.0,<0.7"
+SDK_REQUIREMENT = "borealhost-sdk>=0.7.0,<0.8"
 STRICT_ENV = "BOREALHOST_STRICT_SDK_COVERAGE"
 
 
@@ -92,6 +92,8 @@ SDK_TO_MCP: dict[str, str] = {
     "get_database_recovery":   "get_database_recovery",
     "get_backup_retention":    "get_backup_retention",
     "set_backup_retention":    "set_backup_retention",
+    "get_backup_paths":        "get_backup_paths",
+    "set_backup_paths":        "set_backup_paths",
     "delete_backup":           "delete_backup",
 
     # Container lifecycle

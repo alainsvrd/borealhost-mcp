@@ -79,7 +79,7 @@ class SdkVersionMixTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         disabled = json.loads(r.stdout.strip().splitlines()[-1])['disabled']
         self.assertEqual(list(disabled), ['preview_scale'])
-        self.assertIn('borealhost-sdk>=0.6.0,<0.7', disabled['preview_scale'])
+        self.assertIn('borealhost-sdk>=0.7.0,<0.8', disabled['preview_scale'])
         self.assertIn('Client.preview_scale', disabled['preview_scale'])
 
     def test_the_disabled_tool_answers_with_the_version_and_the_others_still_work(self):
@@ -106,7 +106,7 @@ class SdkVersionMixTests(unittest.TestCase):
         self.assertTrue(out['desc'].startswith('[UNAVAILABLE]'), out['desc'])
         reply = ' '.join(out['reply'])
         self.assertIn('unavailable', reply)
-        self.assertIn('borealhost-sdk>=0.6.0,<0.7', reply)
+        self.assertIn('borealhost-sdk>=0.7.0,<0.8', reply)
 
 
 if __name__ == '__main__':

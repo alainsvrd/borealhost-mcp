@@ -90,7 +90,7 @@ Follow these steps:
    - This may take up to 60 seconds.
 
 4. **Enable AI modules**: Call `list_modules("{slug}")` to see what's available.
-   - Available modules: chatbot, seo, translation, content.
+   - Available modules (by plan): translate, seo, content.
    - For each module I want, call `toggle_module("{slug}", "module_name")`.
 
 5. **SSH access** (VPS/dedicated plans only):

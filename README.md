@@ -29,7 +29,29 @@ No installation needed. Connect directly to the hosted server:
 pip install borealhost-mcp
 ```
 
-## 0.5.1 release notes (unpublished candidate)
+## 0.6.0 release notes (unpublished candidate)
+
+Requires `borealhost-sdk>=0.7.0,<0.8` (the SDK line that adds the backup-path
+methods). Two new tools, 190 in all.
+
+- **`get_backup_paths` / `set_backup_paths`** (dedicated servers / VPS): see
+  which folders the nightly backup covers — defaults, your extra paths, what the
+  server last accepted and what the last backup included — and replace the extra
+  paths with a full list (`[]` removes them all; absolute paths, at most 20;
+  system locations are refused). If the server refuses the new backup
+  schedule, nothing is saved; removing a path may require the owner's approval.
+  Read scope for `get_backup_paths`, write scope for `set_backup_paths`.
+- `complete_checkout` and the server instructions now say that a
+  dedicated-hardware plan (`vps_*`) is paid only through `stripe_checkout`:
+  `stripe_payment_method` and `wallet` are refused for it (`VALIDATION_ERROR`, reason
+  `hosted_checkout_required`) before anything is charged.
+- `list_modules`, `toggle_module`, the `module_name` reference values and the
+  setup prompt now name the modules the API actually offers (`translate`,
+  `seo`, `content`, depending on the plan) and the real response shapes; the
+  old list named modules that do not exist. Compute tool descriptions refer to
+  the region the API returns instead of a fixed location.
+
+## 0.5.1 release notes (published)
 
 Requires `borealhost-sdk>=0.6.0,<0.7`. Same tools as 0.5.0.
 
@@ -50,7 +72,7 @@ Requires `borealhost-sdk>=0.6.0` (an older SDK has no `preview_scale`, and
 - **Plan change is quote, then confirm (breaking).** New read-only tool
   `preview_scale(slug, new_plan, billing_period)` returns the amount, timing
   and a 5-minute `quote`; `scale` now requires that `quote` and returns the
-  job, not a finished change. Tool count 188.
+  job, not a finished change. Tool count 190.
 
 ## 0.4.5 release notes (published)
 
